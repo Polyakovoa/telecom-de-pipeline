@@ -9,11 +9,11 @@ venv/
 # Data & Secrets
 .env
 *.pem
-data/raw/*
-data/processed/*
+data/silver/*
+data/gold/*
 data/quarantine/*
-!data/raw/.gitkeep
-!data/processed/.gitkeep
+!data/silver/.gitkeep
+!data/gold/.gitkeep
 !data/quarantine/.gitkeep
 
 # Jupyter & IDE
