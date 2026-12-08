@@ -28,9 +28,9 @@
 ## Этап 2. Конфигурация, окружение и базовые утилиты (`config/`, `src/utils/`)
 - **Цель:** исключить хардкод путей и порогов, обеспечить детерминированный и идемпотентный ввод-вывод.
 - **Задачи:**
-  1. Зафиксировать зависимости в `requirements.txt` (`pandas`, `pyarrow`, `pydantic` / `pandera`, `duckdb`, `pyyaml`, `pytest`, `matplotlib` / `seaborn`).
+  1. Зафиксировать зависимости в `requirements.txt` (`pandas`, `pyarrow`, `pydantic` / `pandera`, `psycopg[binary]` (или `psycopg2-binary`), `sqlalchemy`, `pyyaml`, `pytest`, `matplotlib` / `seaborn`).
   2. Создать единый конфигурационный файл `config/pipeline_config.yaml` (пути к слоям, целевая таймзона `Europe/Moscow`, допустимые диапазоны KPI, параметры партиционирования и свежести данных).
-  3. Реализовать общие утилиты (`src/utils/io.py`, `src/utils/logger.py`): атомарную перезапись партиций (Parquet/CSV), детерминированное хэширование ключей и структурированное логирование этапов.
+  3. Подготовить `docker-compose.yml` (PostgreSQL 16 + автоинициализация схем `sql/00_init_schemas.sql`) и общие утилиты (`src/utils/db.py`, `src/utils/io.py`, `src/utils/logger.py`) для идемпотентной записи в PostgreSQL и Parquet.
 - **Артефакты:** `requirements.txt`, `config/pipeline_config.yaml`, `src/utils/`.
 - **Ответственный:** Поляков Олег.
 
@@ -81,7 +81,7 @@
 ---
 
 ## Этап 6. Построение аналитических витрин Silver → Gold (`src/marts/`, `sql/`)
-- **Цель:** сформировать 3 целевые витрины в `data/gold/` и загрузить их в аналитическую БД **DuckDB** (`data/gold/telecom_marts.duckdb`) для выполнения SQL-запросов.
+- **Цель:** сформировать 3 целевые витрины в `data/gold/` и загрузить их в **PostgreSQL** (схемы `bronze`, `silver`, `gold`, `quarantine`) для выполнения SQL-запросов.
 - **Задачи:**
   1. **`mart_cell_kpi_hourly`:** почасовые KPI по базовым станциям сотовой связи с контекстными признаками (погода, новости GDELT, MOEX), дельтами к скользящему среднему и флагами деградации.
   2. **`mart_tower_aggregates`:** сводные агрегаты по базовым станциям сотовой связи (средняя и пиковая нагрузка, доступность, число часов деградации, корреляция с погодными и внешними факторами).
@@ -119,7 +119,7 @@
 | Требование ТЗ | Реализация в проекте | Этап |
 | :--- | :--- | :--- |
 | Вышки в Москве + погода, новости, 3-й источник (биржа) | `Telecom_Network_Data_Data_Engineer.csv` + Weather + GDELT News/Events + MOEX (IMOEX/IMOEX2) | Этапы 0, 1, 3 |
-| Модель хранения и слои (`raw/bronze`, `cleaned/silver`, `marts/gold`) | Файловое хранилище `data/{raw,silver,gold,quarantine}` (Parquet/CSV) + БД DuckDB | Этапы 0, 2, 5, 6 |
+| Модель хранения и слои (`raw/bronze`, `cleaned/silver`, `marts/gold`) | PostgreSQL (`bronze`, `silver`, `gold`, `quarantine`) + файловое хранилище `data/` (Parquet/CSV) | Этапы 0, 2, 5, 6 |
 | DQ-проверки (полнота, уникальность, диапазоны, ссылочная целостность, свежесть, схема) + карантин | Модуль `src/quality/` с выводом брака в `data/quarantine/` и отчетом в `mart_dq_incidents` | Этап 4 |
 | Очистка и преобразования (пропуски, дубли, типы, таймзоны, ключи, справочники, запоздавшие записи) | Нормализация в `Europe/Moscow`, справочник станций, дедупликация, пересчет late-arriving партиций | Этап 5 |
 | Минимум 2 аналитические витрины | 3 витрины: `mart_cell_kpi_hourly`, `mart_tower_aggregates`, `mart_dq_incidents` | Этап 6 |
