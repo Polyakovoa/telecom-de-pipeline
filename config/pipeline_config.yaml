@@ -1,0 +1,72 @@
+project:
+  name: "telecom_congestion_etl"
+  timezone: "Europe/Moscow"
+  granularity: "1h"
+
+paths:
+  raw:
+    telecom: "data/raw/telecom/Telecom_Network_Data_Data_Engineer.csv"
+    weather: "data/raw/external/weather.csv"
+    news: "data/raw/external/news.csv"
+    news_events: "data/raw/external/news_events.csv"
+    moex: "data/raw/external/moex.csv"
+  silver:
+    dir: "data/silver"
+    telecom: "data/silver/telecom.parquet"
+    weather: "data/silver/weather.parquet"
+    news_hourly: "data/silver/news_hourly.parquet"
+    news_events_hourly: "data/silver/news_events_hourly.parquet"
+    moex_hourly: "data/silver/moex_hourly.parquet"
+  gold:
+    dir: "data/gold"
+    features_mart: "data/gold/mart_telecom_features.parquet"
+
+database:
+  schemas:
+    silver: "silver"
+    gold: "gold"
+
+data_quality:
+  telecom:
+    valid_towers: [1, 2, 3, 4, 5]
+    valid_weather: ["Clear", "Rain", "Snow", "Storm"]
+    bounds:
+      users_connected:
+        min: 0
+        max: 2000
+      download_speed:
+        min: 0.0
+        max: 100.0
+      upload_speed:
+        min: 0.0
+        max: 50.0
+      latency:
+        min: 0.0
+        max: 200.0
+    invariants:
+      congestion_min_latency: 145.0  # При congestion == 1 задержка должна быть >= 145 мс
+  weather:
+    valid_categories: ["Clear", "Snow", "Rain"]
+    bounds:
+      temperature_2m:
+        min: -45.0
+        max: 45.0
+      relative_humidity_2m:
+        min: 0
+        max: 100
+      cloud_cover:
+        min: 0
+        max: 100
+  news_events:
+    quad_classes: [1, 2, 3, 4]
+    bounds:
+      goldstein_scale:
+        min: -10.0
+        max: 10.0
+      avg_tone:
+        min: -100.0
+        max: 100.0
+  freshness:
+    expected_start: "2025-01-01 00:00:00"
+    expected_end: "2025-01-31 00:00:00"
+    max_missing_hours_telecom: 0
