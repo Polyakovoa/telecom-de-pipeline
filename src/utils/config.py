@@ -107,12 +107,18 @@ class DataQualityConfig(BaseModel):
     news_events: NewsEventsDQConfig
     freshness: FreshnessConfig
 
+class IngestionConfig(BaseModel):
+    start_date: str = "2025-01-01"
+    end_date: str = "2025-01-31"
+    moscow_lat: float = 55.7558
+    moscow_lon: float = 37.6173
 
 class PipelineConfig(BaseModel):
     project: ProjectConfig
     paths: PathsConfig
     database: DatabaseConfig
     data_quality: DataQualityConfig
+    ingestion: IngestionConfig = Field(default_factory=IngestionConfig)
 
 
 def load_config(config_path: str | Path = "config/pipeline_config.yaml") -> PipelineConfig:

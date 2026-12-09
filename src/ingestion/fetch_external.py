@@ -307,9 +307,11 @@ def run_ingestion(
 
 
 if __name__ == "__main__":
+    config = load_config()
+
     parser = argparse.ArgumentParser(description="Загрузка внешних источников в слой Bronze")
-    parser.add_argument("--start-date", default="2025-01-01", help="Дата начала (YYYY-MM-DD)")
-    parser.add_argument("--end-date", default="2025-01-31", help="Дата окончания (YYYY-MM-DD)")
+    parser.add_argument("--start-date", default=config.ingestion.start_date, help="Дата начала (YYYY-MM-DD)")
+    parser.add_argument("--end-date", default=config.ingestion.end_date, help="Дата окончания (YYYY-MM-DD)")
     parser.add_argument(
         "--sources",
         nargs="+",
@@ -319,5 +321,4 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
-    config = load_config()
     run_ingestion(config, start_date=args.start_date, end_date=args.end_date, sources=args.sources)

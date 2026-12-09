@@ -126,4 +126,6 @@ python -m venv .venv
 source .venv/bin/activate  # для Git Bash / Linux / macOS
 pip install -r requirements.txt
 ~~~
-2. Исходные датасеты уже размещены в `data/raw/telecom/` и `data/raw/external/` и готовы к запуску пайплайна.
+2. Исходный датасет телекома размещён в `data/raw/telecom/`. Внешние данные в `data/raw/external/` подготовлены и воспроизводимы из открытых API (Open-Meteo, MOEX ISS, GDELT 2.0 - см. `docs/data_sources.md`) командой:
+   ```bash
+   python -m src.ingestion.fetch_external --start-date 2025-01-01 --end-date 2025-01-31 --sources all
