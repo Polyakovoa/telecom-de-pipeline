@@ -27,12 +27,12 @@
 
 ## 🏗 Архитектура данных (Medallion)
 
-1. **Bronze (`data/raw/`)** — неизменяемые исходные данные:
-   - `data/raw/telecom/Telecom_Network_Data_Data_Engineer.csv` — синтетическая телеметрия базовых станций сотовой связи (KPI радиосети, нагрузка, деградации).
-   - `data/raw/external/weather.csv` и `weather_moscow_2025-01-01_2025-01-31.json` — почасовые метеосводки по Москве.
-   - `data/raw/external/news.csv`, `news_events.csv` и `gdelt_*.json` — новостной поток и события GDELT (тональность, упоминания, категории).
-   - `data/raw/external/moex.csv`, `moex_IMOEX_candles_*.json`, `moex_IMOEX2_candles_*.json` — свечи и котировки Московской биржи (индексы IMOEX / IMOEX2).
-   - `data/raw/external/fetch_summary.json` — метаданные и сводка сбора внешних источников.
+1. **Bronze (`data/raw/`)** — неизменяемые исходные данные (телеком + внешние источники, воспроизводимые через `src/ingestion/fetch_external.py`):
+   * `data/raw/telecom/Telecom_Network_Data_Data_Engineer.csv` — синтетическая телеметрия базовых станций сотовой связи (KPI радиосети, нагрузка, деградации).
+   * `data/raw/external/weather.csv` — почасовые метеосводки по Москве (Open-Meteo Historical Weather API).
+   * `data/raw/external/news.csv` и `news_events.csv` — новостной поток и события по Москве из GDELT 2.0 Events (тональность, упоминания, категории CAMEO).
+   * `data/raw/external/moex.csv` — часовые свечи и обороты Московской биржи по индексу `IMOEX2` (MOEX ISS API).
+   * `data/raw/external/fetch_summary.json` — манифест метаданных и контроль полноты выгрузки внешних источников.
 2. **Silver (`data/silver/`)** — очищенные, дедуплицированные и нормализованные таблицы:
    - Приведение временных меток к единому часовому поясу (`Europe/Moscow`) и согласование гранулярности (часовые бакеты).
    - Объединение телеком-метрик с внешним контекстом (погода, новостной фон, рыночная динамика).
@@ -47,37 +47,41 @@
 graph TD
     subgraph Sources ["Источники данных"]
         T[Telecom Telemetry CSV]
-        W[Weather API / CSV & JSON]
-        N[GDELT News & Events / CSV & JSON]
-        M[MOEX Candles / CSV & JSON]
+        W[Open-Meteo Weather API]
+        N[GDELT 2.0 Events API]
+        M[MOEX ISS API / IMOEX2]
+    end
+
+    subgraph Ingestion ["Stage 0: Ingestion (fetch_external.py)"]
+        ING[API Extract & Normalize to CSV]
     end
 
     subgraph Bronze ["Bronze Layer (data/raw/)"]
-        BR_T[(raw/telecom)]
-        BR_E[(raw/external)]
+        BR_T[(raw/telecom/*.csv)]
+        BR_E[(raw/external/*.csv)]
     end
 
-    subgraph Quality ["Quality Gate (Bronze -> Silver)"]
+    subgraph Quality ["Quality Gate (Pandera + Rules)"]
         DQ{DQ Validation}
         Q[(Quarantine / data/quarantine/)]
     end
 
-    subgraph Silver ["Silver Layer (data/silver/)"]
+    subgraph Silver ["Silver Layer (Parquet + PostgreSQL silver.*)"]
         S_T[Cleaned Telecom Hourly]
         S_E[Normalized External Context]
         S_EN[Enriched Telecom + Context]
     end
 
-    subgraph Gold ["Gold Layer / Marts (data/gold/)"]
+    subgraph Gold ["Gold Layer / Marts (Parquet + PostgreSQL gold.*)"]
         G1[(mart_cell_kpi_hourly)]
         G2[(mart_tower_aggregates)]
         G3[(mart_dq_incidents)]
     end
 
-    ORCH[Orchestration / DAGs]
+    ORCH[Orchestration / CLI & DAGs]
 
     T --> BR_T
-    W & N & M --> BR_E
+    W & N & M --> ING --> BR_E
 
     BR_T & BR_E --> DQ
     DQ -->|Invalid / Anomalies| Q
@@ -89,6 +93,7 @@ graph TD
     S_EN --> G1
     S_EN --> G2
 
+    ORCH -.->|Triggers| ING
     ORCH -.->|Schedules & Monitors| DQ
     ORCH -.->|Schedules & Monitors| S_EN
     ORCH -.->|Schedules & Monitors| G1
