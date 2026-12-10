@@ -123,14 +123,26 @@ telecom-de-pipeline/
 
 ## 🚀 Быстрый старт
 
-1. Клонировать репозиторий и создать виртуальное окружение:
-~~~bash
-git clone https://github.com/Polyakovoa/telecom-de-pipeline.git
-cd telecom-de-pipeline
-python -m venv .venv
-source .venv/bin/activate  # для Git Bash / Linux / macOS
-pip install -r requirements.txt
-~~~
-2. Исходный датасет телекома размещён в `data/raw/telecom/`. Внешние данные в `data/raw/external/` подготовлены и воспроизводимы из открытых API (Open-Meteo, MOEX ISS, GDELT 2.0 - см. `docs/data_sources.md`) командой:
+1. **Клонировать репозиторий и создать виртуальное окружение:**
    ```bash
-   python -m src.ingestion.fetch_external --start-date 2025-01-01 --end-date 2025-01-31 --sources all
+   git clone https://github.com/Polyakovoa/telecom-de-pipeline.git
+   cd telecom-de-pipeline
+   python -m venv .venv
+   source .venv/bin/activate  # для Git Bash / Linux / macOS
+   pip install -r requirements.txt
+   ```
+
+2. **Настроить переменные окружения и поднять PostgreSQL 16 в Docker:**
+   ```bash
+   cp .env.example .env
+   docker compose up -d
+   docker compose ps  # убедиться, что контейнер telecom_dwh_postgres в статусе healthy
+   ```
+   При первом запуске PostgreSQL автоматически инициализирует целевые схемы (`silver`, `gold`) из `sql/00_init_schemas.sql`.
+
+3. **Подготовить / обновить слой Bronze (`data/raw/`):**
+   * Исходный датасет телекома уже размещён в `data/raw/telecom/`.
+   * Внешние данные в `data/raw/external/` уже подготовлены, но при необходимости их можно полностью пересобрать из открытых API (Open-Meteo, MOEX ISS, GDELT 2.0 — см. `docs/data_sources.md`) за нужный диапазон дат:
+     ```bash
+     python -m src.ingestion.fetch_external --start-date 2025-01-01 --end-date 2025-01-31 --sources all
+     ```
