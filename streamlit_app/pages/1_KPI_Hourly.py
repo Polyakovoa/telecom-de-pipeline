@@ -10,6 +10,8 @@ st.title("Витрина mart_cell_kpi_hourly")
 
 DATA_PATH = Path("data/gold/mart_cell_kpi_hourly.parquet")
 
+CORR_METHODS = {"Pearson": "pearson", "Spearman": "spearman", "Kendall": "kendall"}
+
 
 @st.cache_data
 def load_mart(path: str) -> pd.DataFrame:
@@ -133,27 +135,8 @@ fig.update_yaxes(title_text=bg_label, secondary_y=True)
 fig.update_layout(hovermode="x unified", height=420, legend=dict(orientation="h"))
 st.plotly_chart(fig, use_container_width=True)
 
-# --- Scatter: связь дельты и фонового показателя ---
-st.subheader(f"Корреляция дельты и «{bg_label}»")
-merged = kpi_hourly.merge(bg_hourly, on="hour_ts").dropna()
-if len(merged) > 2:
-    corr = merged[delta_col].corr(merged[bg_col])
-    sc = go.Figure(
-        go.Scatter(
-            x=merged[bg_col], y=merged[delta_col], mode="markers",
-            marker=dict(opacity=0.5), name="час",
-        )
-    )
-    sc.update_layout(
-        xaxis_title=bg_label, yaxis_title=delta_col, height=380,
-        title=f"Корреляция Пирсона: {corr:.3f}",
-    )
-    st.plotly_chart(sc, use_container_width=True)
-else:
-    st.info("Недостаточно точек для расчёта корреляции.")
-
-# --- Корреляции: погода ↔ биржа ---
-st.subheader("Корреляции: погода ↔ биржа")
+# --- Корреляции: погода ↔ биржа / телеметрия ---
+st.subheader("Корреляции: погода ↔ внешние данные")
 
 WEATHER_METRICS = {
     "Температура, °C": "temperature_2m",
@@ -170,17 +153,52 @@ MOEX_METRICS = {
     "MOEX low": "moex_low",
     "MOEX оборот, руб": "moex_value",
 }
+TELECOM_METRICS = {
+    "Абоненты (ср.)": "users_connected",
+    "Скачивание, Мбит/с (ср.)": "download_speed",
+    "Отдача, Мбит/с (ср.)": "upload_speed",
+    "Latency, мс (ср.)": "latency",
+    "Доля часов перегрузки": "congestion",
+    "Доля часов деградации": "degradation_flag",
+}
 
-# общегородские почасовые ряды: погода как есть, MOEX — с ffill по неторговым часам
+target_label = st.radio(
+    "Сравнивать погоду с",
+    ["Биржа MOEX", "Телеметрия вышек"],
+    horizontal=True,
+    key="corr_target",
+)
+method_label = st.radio(
+    "Метод корреляции",
+    list(CORR_METHODS),
+    horizontal=True,
+    key="wx_moex_method",
+    help="Pearson — линейная связь; Spearman — ранговая (монотонная); Kendall — ранговая, устойчива на малых выборках.",
+)
+method = CORR_METHODS[method_label]
+
+# общегородские почасовые ряды: погода как есть, MOEX — с ffill по неторговым часам,
+# телеметрия — усреднение по выбранным вышкам
+if target_label == "Биржа MOEX":
+    target_metrics = MOEX_METRICS
+    target_hourly = (
+        view.drop_duplicates("hour_ts")[["hour_ts"] + list(MOEX_METRICS.values())]
+        .sort_values("hour_ts").ffill()
+    )
+else:
+    target_metrics = TELECOM_METRICS
+    target_hourly = (
+        view.groupby("hour_ts", as_index=False)[list(TELECOM_METRICS.values())]
+        .mean().sort_values("hour_ts")
+    )
+
 context_hourly = weather_hourly[["hour_ts"] + list(WEATHER_METRICS.values())].merge(
-    view.drop_duplicates("hour_ts")[["hour_ts"] + list(MOEX_METRICS.values())]
-    .sort_values("hour_ts").ffill(),
-    on="hour_ts",
+    target_hourly, on="hour_ts",
 )
 
 corr_df = pd.DataFrame(
-    {ml: [context_hourly[wc].corr(context_hourly[mc]) for wc in WEATHER_METRICS.values()]
-     for ml, mc in MOEX_METRICS.items()},
+    {ml: [context_hourly[wc].corr(context_hourly[mc], method=method) for wc in WEATHER_METRICS.values()]
+     for ml, mc in target_metrics.items()},
     index=list(WEATHER_METRICS.keys()),
 ).round(3)
 
@@ -191,31 +209,11 @@ heat = go.Figure(
         text=corr_df.values, texttemplate="%{text:.2f}",
     )
 )
-heat.update_layout(height=380, title="Матрица корреляций Пирсона (почасовые ряды)")
+heat.update_layout(
+    height=380,
+    title=f"Погода × {target_label} — корреляции ({method_label}, почасовые ряды)",
+)
 st.plotly_chart(heat, use_container_width=True)
-
-c1, c2 = st.columns(2)
-with c1:
-    wx_label = st.selectbox("Погодный показатель", list(WEATHER_METRICS))
-with c2:
-    mx_label = st.selectbox("Показатель MOEX", list(MOEX_METRICS), index=0)
-
-pair = context_hourly[[WEATHER_METRICS[wx_label], MOEX_METRICS[mx_label]]].dropna()
-if len(pair) > 2:
-    pair_corr = pair.iloc[:, 0].corr(pair.iloc[:, 1])
-    ps = go.Figure(
-        go.Scatter(
-            x=pair.iloc[:, 0], y=pair.iloc[:, 1], mode="markers",
-            marker=dict(opacity=0.5), name="час",
-        )
-    )
-    ps.update_layout(
-        xaxis_title=wx_label, yaxis_title=mx_label, height=380,
-        title=f"{wx_label} vs {mx_label} — корреляция Пирсона: {pair_corr:.3f}",
-    )
-    st.plotly_chart(ps, use_container_width=True)
-else:
-    st.info("Недостаточно точек для расчёта корреляции.")
 
 # --- Таблица ---
 st.subheader("Таблица витрины")
