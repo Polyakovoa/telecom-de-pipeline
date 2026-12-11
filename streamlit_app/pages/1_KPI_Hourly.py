@@ -35,12 +35,21 @@ with st.sidebar:
     sel_towers = st.multiselect("Вышки", towers, default=towers)
     t_min, t_max = df["hour_ts"].min().to_pydatetime(), df["hour_ts"].max().to_pydatetime()
     sel_range = st.slider("Период", min_value=t_min, max_value=t_max, value=(t_min, t_max))
+    trading_filter = st.radio(
+        "Торговые часы MOEX",
+        ["Все часы", "Только торговые", "Только неторговые"],
+        horizontal=False,
+    )
 
 mask = (
     df["tower_id"].isin(sel_towers)
     & (df["hour_ts"] >= sel_range[0])
     & (df["hour_ts"] <= sel_range[1])
 )
+if trading_filter == "Только торговые":
+    mask &= df["is_moex_trading_hour"] == 1
+elif trading_filter == "Только неторговые":
+    mask &= df["is_moex_trading_hour"] == 0
 view = df.loc[mask]
 
 if view.empty:

@@ -11,6 +11,9 @@ st.markdown(
 **Страницы:**
 - **KPI по вышкам (почасовые)** — витрина `mart_cell_kpi_hourly`: таблица и динамика
   дельт KPI на фоне значений MOEX.
+- **Агрегаты по вышкам** — витрина `mart_tower_aggregates`: нагрузка, доступность
+  и корреляции KPI с внешними факторами по каждой вышке.
 """
 )
 st.page_link("pages/1_KPI_Hourly.py", label="KPI по вышкам (почасовые)", icon="📡")
+st.page_link("pages/2_Tower_Aggregates.py", label="Агрегаты по вышкам", icon="🗼")
