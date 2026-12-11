@@ -173,7 +173,7 @@ def enrich_telecom(
         "weather_hourly": weather,
         "news_hourly": news,
         "news_events_hourly": news_events,
-        "moex_hourly": moex,
+        "moex_hourly": moex
     }
     for name in hourly_tables:
         hourly_tables[name] = ensure_hour_ts(hourly_tables[name], name)
@@ -205,22 +205,22 @@ def enrich_telecom(
 
 
 def run_enrich_silver(
-    telecom_path: str | Path = SILVER_TELECOM_PATH,
-    weather_path: str | Path = SILVER_WEATHER_PATH,
-    news_path: str | Path = SILVER_NEWS_PATH,
+    telecom_path:     str | Path = SILVER_TELECOM_PATH,
+    weather_path:     str | Path = SILVER_WEATHER_PATH,
+    news_path:        str | Path = SILVER_NEWS_PATH,
     news_events_path: str | Path = SILVER_NEWS_EVENTS_PATH,
-    moex_path: str | Path = SILVER_MOEX_PATH,
-    dim_towers_path: str | Path = SILVER_DIM_TOWERS_PATH,
-    output_path: str | Path = SILVER_ENRICHED_PATH,
+    moex_path:        str | Path = SILVER_MOEX_PATH,
+    dim_towers_path:  str | Path = SILVER_DIM_TOWERS_PATH,
+    output_path:      str | Path = SILVER_ENRICHED_PATH,
 ) -> pd.DataFrame:
     """Читает таблицы Silver, обогащает телеметрию и сохраняет enriched_telecom.parquet."""
     enriched = enrich_telecom(
-        telecom=read_parquet(telecom_path),
-        weather=read_parquet(weather_path),
-        news=read_parquet(news_path),
+        telecom=    read_parquet(telecom_path),
+        weather=    read_parquet(weather_path),
+        news=       read_parquet(news_path),
         news_events=read_parquet(news_events_path),
-        moex=read_parquet(moex_path),
-        dim_towers=read_parquet(dim_towers_path),
+        moex=       read_parquet(moex_path),
+        dim_towers= read_parquet(dim_towers_path),
     )
     write_parquet_idempotent(enriched, output_path, sort_by=ENRICHED_PK)
     return enriched
