@@ -20,3 +20,5 @@ data/quarantine/*
 .ipynb_checkpoints/
 .vscode/
 .idea/
+
+*.parquet

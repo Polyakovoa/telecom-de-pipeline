@@ -25,9 +25,11 @@ paths:
     news_events_hourly: "data/silver/news_events_hourly.parquet"
     moex_hourly: "data/silver/moex_hourly.parquet"
     enriched_telecom: "data/silver/enriched_telecom.parquet"
-  gold:
+gold:
     dir: "data/gold"
-    features_mart: "data/gold/mart_telecom_features.parquet"
+    cell_kpi_hourly: "data/gold/mart_cell_kpi_hourly.parquet"
+    tower_aggregates: "data/gold/mart_tower_aggregates.parquet"
+    dq_incidents: "data/gold/mart_dq_incidents.parquet"
 
 database:
   schemas:

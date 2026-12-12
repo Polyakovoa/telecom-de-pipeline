@@ -40,7 +40,9 @@ class SilverPathsConfig(BaseModel):
 
 class GoldPathsConfig(BaseModel):
     dir: Path
-    features_mart: Path
+    cell_kpi_hourly: Path
+    tower_aggregates: Path
+    dq_incidents: Path
 
 
 class PathsConfig(BaseModel):
