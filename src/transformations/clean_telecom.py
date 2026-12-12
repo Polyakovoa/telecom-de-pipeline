@@ -2,8 +2,8 @@
 Этап 5 (Bronze -> Silver): очистка телеметрии базовых станций и справочник вышек.
 
 Вход:
-    data/raw/telecom/Telecom_Network_Data_Data_Engineer.csv
-Выход:
+    data/raw/telecom/Telecom_Network_Data_Data_Engineer.csv (или valid_df из Quality Gate)
+Выход (Parquet + PostgreSQL схема silver):
     data/silver/telecom_clean.parquet  -- PK (timestamp, tower_id), ключ джойна hour_ts
     data/silver/dim_towers.parquet     -- PK tower_id
 
@@ -11,12 +11,10 @@
     python -m src.transformations.clean_telecom
 
 Замечания:
-* Пути и таймзона заданы константами модуля, чтобы Parquet-слой собирался
-  без .env с доступами к PostgreSQL.
-* Здесь же лежат общие хелперы слоя трансформаций (to_moscow_ts, cast_numeric,
+- Здесь же лежат общие хелперы слоя трансформаций (to_moscow_ts, cast_numeric,
   dedupe_keep_last, require_columns, print_summary): их импортируют
   clean_external.py и enrich_silver.py, отдельный модуль под них не создаётся.
-* Карантин и проверки диапазонов KPI -- зона src/quality/. Этот модуль строки
+- Карантин и проверки диапазонов KPI -- зона src/quality/. Этот модуль строки
   молча не отбрасывает: если ключ или целочисленное поле нельзя привести к типу
   контракта, выполнение останавливается с понятной ошибкой.
 """
@@ -26,6 +24,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from src.utils.config import PipelineConfig, load_config
+from src.utils.db import get_engine, write_df_to_postgres
 from src.utils.io import read_csv_raw, write_parquet_idempotent
 from src.utils.logger import get_logger
 
@@ -36,10 +36,6 @@ logger = get_logger(__name__)
 TZ = "Europe/Moscow"
 HOUR_FREQ = "1h"
 TS_FORMAT = "%Y-%m-%d %H:%M:%S"
-
-RAW_TELECOM_PATH = Path("data/raw/telecom/Telecom_Network_Data_Data_Engineer.csv")
-SILVER_TELECOM_PATH = Path("data/silver/telecom_clean.parquet")
-SILVER_DIM_TOWERS_PATH = Path("data/silver/dim_towers.parquet")
 
 TELECOM_PK = ["timestamp", "tower_id"]
 TELECOM_RAW_COLUMNS = [
@@ -73,12 +69,11 @@ TELECOM_SILVER_COLUMNS = [
     "congestion",
 ]
 
-# Служебная колонка времени загрузки батча. Сейчас в Bronze её нет; она появится,
-# когда в ingestion добавят метаданные батча (Этап 3 плана).
+# Служебная колонка времени загрузки батча из Этапа 3 (ingestion).
 LATE_ARRIVING_COLUMN = "ingested_at"
 
 DIM_TOWERS_SOURCE = "telecom_csv"
-# Геоатрибуты подхватываются, только если есть в источнике. Сейчас их нет.
+# Геоатрибуты подхватываются, только если есть в источнике.
 TOWER_GEO_COLUMNS = ("latitude", "longitude", "district", "address")
 
 
@@ -89,13 +84,12 @@ def require_columns(df: pd.DataFrame, columns: Sequence[str], source: str) -> No
         raise ValueError(f"[{source}] в таблице нет обязательных колонок: {missing}")
 
 
-def to_moscow_ts(values: pd.Series, column: str = "timestamp") -> pd.Series:
+def to_moscow_ts(values: pd.Series, column: str = "timestamp", tz: str = TZ) -> pd.Series:
     """
     Приводит колонку времени к datetime64[ns, Europe/Moscow].
 
     Строки вида 'YYYY-MM-DD HH:MM:SS' и naive-datetime считаются московским временем
     и локализуются (tz_localize); tz-aware значения конвертируются (tz_convert).
-    В Москве нет перехода на летнее время, поэтому неоднозначных меток не возникает.
     Единица 'ns' задаётся явно: pandas 3.x по умолчанию парсит строки в 'us'.
     Пустые и нераспознанные значения -- ошибка, а не тихий NaT.
     """
@@ -111,7 +105,7 @@ def to_moscow_ts(values: pd.Series, column: str = "timestamp") -> pd.Series:
             "Такие строки должен отвести в карантин Quality Gate (src/quality/)."
         )
 
-    ts = ts.dt.tz_localize(TZ) if ts.dt.tz is None else ts.dt.tz_convert(TZ)
+    ts = ts.dt.tz_localize(tz) if ts.dt.tz is None else ts.dt.tz_convert(tz)
     return ts.dt.as_unit("ns")
 
 
@@ -183,34 +177,29 @@ def print_summary(name: str, df: pd.DataFrame, key: Sequence[str]) -> None:
 
 def clean_telecom(
     df_raw: pd.DataFrame | None = None,
-    raw_path: str | Path = RAW_TELECOM_PATH,
+    raw_path: str | Path | None = None,
+    tz: str = TZ,
 ) -> pd.DataFrame:
     """
     Очищает телеметрию базовых станций (PK: timestamp, tower_id).
 
-    * timestamp -> datetime64[ns, Europe/Moscow]: данные уже в MSK, зона задаётся явно,
-      чтобы в Silver не было naive-меток; hour_ts = timestamp.floor('1h') -- ключ джойна
-      с внешним контекстом.
-    * Типы по docs/data_contracts.md; weather -> telecom_weather.
-    * Дедупликация и late-arriving данные: устойчивая сортировка по (timestamp, tower_id)
-      и drop_duplicates(subset=PK, keep='last'). Колонки ingested_at в Bronze сейчас нет,
-      поэтому из нескольких строк с одним ключом остаётся та, что стоит в файле позже
-      (догрузка дописывается в конец). Когда ingestion начнёт писать ingested_at, колонка
-      автоматически добавится в сортировку третьим ключом, и победит строка с самым
-      поздним временем загрузки (строки без ingested_at проигрывают).
-      Таблица каждый раз пересобирается целиком и атомарно перезаписывается, поэтому
-      запоздавшая запись попадает в свой час при следующем запуске без дублей.
-    * Геоатрибуты вышек (если появятся в источнике) в таблицу фактов не попадают --
+    - timestamp -> datetime64[ns, Europe/Moscow]; hour_ts = timestamp.floor('1h') --
+      ключ джойна с внешним контекстом.
+    - Типы по docs/data_contracts.md; weather -> telecom_weather.
+    - Дедупликация и late-arriving данные: устойчивая сортировка по
+      (timestamp, tower_id, ingested_at, _source_row_num) и drop_duplicates(subset=PK, keep='last').
+    - Геоатрибуты вышек (если появятся в источнике) в таблицу фактов не попадают --
       они живут в dim_towers. Прочие дополнительные колонки (batch_id, ingested_at и
       т.п.) сохраняются после колонок контракта.
     """
     if df_raw is None:
-        df_raw = read_csv_raw(raw_path)
+        source_path = raw_path or load_config().paths.raw.telecom
+        df_raw = read_csv_raw(source_path)
     require_columns(df_raw, TELECOM_RAW_COLUMNS, "telecom")
     rows_in = len(df_raw)
 
     df = df_raw.copy()
-    df["timestamp"] = to_moscow_ts(df["timestamp"], "telecom.timestamp")
+    df["timestamp"] = to_moscow_ts(df["timestamp"], "telecom.timestamp", tz=tz)
     df["hour_ts"] = df["timestamp"].dt.floor(HOUR_FREQ)
     df = cast_numeric(df, TELECOM_DTYPES, "telecom")
     df = df.rename(columns={"weather": "telecom_weather"})
@@ -228,6 +217,9 @@ def clean_telecom(
             f"[telecom] колонки {LATE_ARRIVING_COLUMN} нет: при дублях по ключу остаётся "
             "строка, стоящая в источнике позже"
         )
+    if "_source_row_num" in df.columns:
+        order_by.append("_source_row_num")
+
     df = dedupe_keep_last(df, key=TELECOM_PK, order_by=order_by, source="telecom")
 
     dropped = {"_ingested_sort", *TOWER_GEO_COLUMNS}
@@ -250,8 +242,7 @@ def build_dim_towers(
     Справочник базовых станций (PK: tower_id).
 
     Содержит уникальные tower_id из очищенной телеметрии и колонку source='telecom_csv'.
-    Геоатрибутов (координаты, район, адрес) в текущем CSV нет, и они не выдумываются.
-    Когда ingestion начнёт их отдавать (колонки из TOWER_GEO_COLUMNS в geo_source),
+    Когда ingestion начнёт отдавать геоатрибуты (колонки из TOWER_GEO_COLUMNS в geo_source),
     они подтянутся автоматически: по каждой вышке берётся последнее непустое значение.
     """
     dim = telecom[["tower_id"]].drop_duplicates().sort_values("tower_id").reset_index(drop=True)
@@ -288,9 +279,7 @@ def validate_tower_integrity(telecom: pd.DataFrame, dim_towers: pd.DataFrame) ->
     """
     Мягкая проверка ссылочной целостности: все tower_id телеметрии есть в dim_towers.
 
-    Возвращает число tower_id без записи в справочнике. Выполнение не останавливает:
-    сейчас справочник строится из самой телеметрии, и расхождение возможно только
-    если dim_towers придёт из другого источника.
+    Возвращает число tower_id без записи в справочнике.
     """
     missing = sorted(set(telecom["tower_id"].unique()) - set(dim_towers["tower_id"].unique()))
     if missing:
@@ -305,18 +294,47 @@ def validate_tower_integrity(telecom: pd.DataFrame, dim_towers: pd.DataFrame) ->
 
 
 def run_clean_telecom(
-    raw_path: str | Path = RAW_TELECOM_PATH,
-    telecom_path: str | Path = SILVER_TELECOM_PATH,
-    dim_towers_path: str | Path = SILVER_DIM_TOWERS_PATH,
+    cfg: PipelineConfig | None = None,
+    df_raw: pd.DataFrame | None = None,
+    load_to_db: bool = True,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Читает Bronze, сохраняет telecom_clean.parquet и dim_towers.parquet, возвращает обе таблицы."""
-    df_raw = read_csv_raw(raw_path)
-    telecom = clean_telecom(df_raw)
+    """
+    Читает Bronze (или принимает valid_df из Quality Gate), сохраняет
+    telecom_clean.parquet и dim_towers.parquet, загружает в PostgreSQL (схема silver)
+    и возвращает обе таблицы.
+    """
+    cfg = cfg or load_config()
+    if df_raw is None:
+        df_raw = read_csv_raw(cfg.paths.raw.telecom)
+
+    telecom = clean_telecom(df_raw=df_raw, tz=cfg.project.timezone)
     dim_towers = build_dim_towers(telecom, geo_source=df_raw)
     validate_tower_integrity(telecom, dim_towers)
 
+    telecom_path = cfg.paths.silver.telecom
+    dim_towers_path = cfg.paths.silver.dir / "dim_towers.parquet"
+
     write_parquet_idempotent(telecom, telecom_path, sort_by=TELECOM_PK)
     write_parquet_idempotent(dim_towers, dim_towers_path, sort_by=["tower_id"])
+
+    if load_to_db:
+        engine = get_engine(cfg.database.connection.url)
+        silver_schema = cfg.database.schemas.silver
+        write_df_to_postgres(
+            df=telecom,
+            table_name="telecom_clean",
+            schema=silver_schema,
+            engine=engine,
+            if_exists="replace",
+        )
+        write_df_to_postgres(
+            df=dim_towers,
+            table_name="dim_towers",
+            schema=silver_schema,
+            engine=engine,
+            if_exists="replace",
+        )
+
     return telecom, dim_towers
 
 
