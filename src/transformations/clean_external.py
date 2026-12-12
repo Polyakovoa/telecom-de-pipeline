@@ -1,7 +1,7 @@
 """
 Этап 5 (Bronze -> Silver): очистка и почасовая агрегация внешнего контекста.
 
-Вход (data/raw/external/):      Выход (data/silver/), ключ везде hour_ts:
+Вход (data/raw/external/):      Выход (data/silver/ + PostgreSQL silver.*), ключ hour_ts:
     weather.csv                     weather_hourly.parquet
     news.csv                        news_hourly.parquet
     news_events.csv                 news_events_hourly.parquet
@@ -13,7 +13,7 @@
 Все временные метки приводятся к datetime64[ns, Europe/Moscow], событийные источники
 округляются вниз до часа (floor('1h')). Каждая функция принимает необязательный
 DataFrame, чтобы оркестратор мог передать valid_df после Quality Gate; по умолчанию
-читается CSV из Bronze.
+читается CSV из путей, заданных в config/pipeline_config.yaml.
 """
 
 from pathlib import Path
@@ -30,24 +30,14 @@ from src.transformations.clean_telecom import (
     require_columns,
     to_moscow_ts,
 )
+from src.utils.config import PipelineConfig, load_config
+from src.utils.db import get_engine, write_df_to_postgres
 from src.utils.io import read_csv_raw, write_parquet_idempotent
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-RAW_WEATHER_PATH = Path("data/raw/external/weather.csv")
-RAW_NEWS_PATH = Path("data/raw/external/news.csv")
-RAW_NEWS_EVENTS_PATH = Path("data/raw/external/news_events.csv")
-RAW_MOEX_PATH = Path("data/raw/external/moex.csv")
-
-SILVER_WEATHER_PATH = Path("data/silver/weather_hourly.parquet")
-SILVER_NEWS_PATH = Path("data/silver/news_hourly.parquet")
-SILVER_NEWS_EVENTS_PATH = Path("data/silver/news_events_hourly.parquet")
-SILVER_MOEX_PATH = Path("data/silver/moex_hourly.parquet")
-
 # --- Пороги неблагоприятной погоды (is_bad_weather) --------------------------------
-# Кандидаты на перенос в config/pipeline_config.yaml (например, в секцию
-# transformations.bad_weather); сам конфиг этим модулем не меняется.
 BAD_WEATHER_PRECIPITATION_MM = 5.0  # осадки за час, мм
 BAD_WEATHER_WIND_SPEED_KMH = (
     54.0  # порывы ветра на 10 м (wind_gusts_10m), км/ч (= 15 м/с; в weather.csv единицы км/ч)
@@ -61,11 +51,6 @@ SPIKE_WINDOW = "24h"
 SPIKE_MIN_PERIODS = 6
 SPIKE_Z_THRESHOLD = 2.0
 SPIKE_COLUMNS = ("events_count", "mentions_sum")
-
-# --- Почасовая сетка для MOEX: полный январь 2025 (docs/data_contracts.md, 2.2) -----
-# Задана константами, чтобы модуль не зависел от порядка запуска с clean_telecom.
-GRID_START = "2025-01-01 00:00:00"
-GRID_END = "2025-01-31 23:00:00"
 
 # Типы Silver по docs/data_contracts.md, раздел 2.2 (порядок колонок как в контракте).
 WEATHER_DTYPES = {
@@ -151,22 +136,21 @@ def _to_utc_ts(values: pd.Series, fmt: str, column: str) -> pd.Series:
 # Weather
 def clean_weather(
     df_raw: pd.DataFrame | None = None,
-    raw_path: str | Path = RAW_WEATHER_PATH,
+    raw_path: str | Path | None = None,
 ) -> pd.DataFrame:
     """
     Почасовые метеопризнаки Москвы (ключ hour_ts).
 
-    * timestamp -> datetime64[ns, Europe/Moscow], hour_ts = floor('1h');
-    * числовые типы по контракту (float32 / int16);
-    * weather_category -> ext_weather_category (не конфликтует с telecom_weather);
-    * is_bad_weather = 1, если осадки, ветер или мороз выходят за пороги BAD_WEATHER_*
+    - timestamp -> datetime64[ns, Europe/Moscow], hour_ts = floor('1h');
+    - числовые типы по контракту (float32 / int16);
+    - weather_category -> ext_weather_category (не конфликтует с telecom_weather);
+    - is_bad_weather = 1, если осадки, ветер или мороз выходят за пороги BAD_WEATHER_*
       либо weather_code входит в BAD_WEATHER_WMO_CODES;
-    * дедупликация: сортировка по timestamp, keep='last' по hour_ts. Для почасового
-      источника это то же, что дедупликация по timestamp, и дополнительно гарантирует
-      уникальность ключа джойна.
+    - дедупликация: сортировка по timestamp (и ingested_at при наличии), keep='last' по hour_ts.
     """
     if df_raw is None:
-        df_raw = read_csv_raw(raw_path)
+        source_path = raw_path or load_config().paths.raw.weather
+        df_raw = read_csv_raw(source_path)
     require_columns(df_raw, WEATHER_RAW_COLUMNS, "weather")
     rows_in = len(df_raw)
 
@@ -185,7 +169,8 @@ def clean_weather(
     )
     df["is_bad_weather"] = is_bad.astype("int8")
 
-    df = dedupe_keep_last(df, key=["hour_ts"], order_by=["timestamp"], source="weather")
+    order_cols = ["timestamp", "ingested_at"] if "ingested_at" in df.columns else ["timestamp"]
+    df = dedupe_keep_last(df, key=["hour_ts"], order_by=order_cols, source="weather")
     df = df[WEATHER_SILVER_COLUMNS]
 
     bad_hours = int(df["is_bad_weather"].sum())
@@ -201,7 +186,7 @@ def clean_weather(
 # GDELT: news
 def clean_news(
     df_raw: pd.DataFrame | None = None,
-    raw_path: str | Path = RAW_NEWS_PATH,
+    raw_path: str | Path | None = None,
 ) -> pd.DataFrame:
     """
     Типизация новостных публикаций (PK: url, seen_utc).
@@ -211,7 +196,8 @@ def clean_news(
     только почасовой агрегат (aggregate_news_hourly).
     """
     if df_raw is None:
-        df_raw = read_csv_raw(raw_path, dtype={"url": str, "domain": str})
+        source_path = raw_path or load_config().paths.raw.news
+        df_raw = read_csv_raw(source_path, dtype={"url": str, "domain": str})
     require_columns(df_raw, NEWS_RAW_COLUMNS, "news")
 
     df = df_raw.copy()
@@ -221,7 +207,8 @@ def clean_news(
     df = cast_numeric(df, NEWS_DTYPES, "news")
     df[["url", "domain"]] = df[["url", "domain"]].astype("string")
 
-    return dedupe_keep_last(df, key=NEWS_PK, order_by=["timestamp", "url"], source="news")
+    order_cols = ["timestamp", "url", "ingested_at"] if "ingested_at" in df.columns else ["timestamp", "url"]
+    return dedupe_keep_last(df, key=NEWS_PK, order_by=order_cols, source="news")
 
 
 def aggregate_news_hourly(news: pd.DataFrame) -> pd.DataFrame:
@@ -260,25 +247,26 @@ def aggregate_news_hourly(news: pd.DataFrame) -> pd.DataFrame:
 # GDELT: news_events
 def clean_news_events(
     df_raw: pd.DataFrame | None = None,
-    raw_path: str | Path = RAW_NEWS_EVENTS_PATH,
+    raw_path: str | Path | None = None,
 ) -> pd.DataFrame:
     """
     Типизация событий GDELT (PK: event_id).
 
-    * event_code и event_root_code хранятся как string: CSV читается с dtype=str,
+    - event_code и event_root_code хранятся как string: CSV читается с dtype=str,
       ведущие нули ('043', '04') сохраняются;
-    * actor1 / actor2 остаются NULL и не заполняются 'UNKNOWN' (заполнение при
+    - actor1 / actor2 остаются NULL и не заполняются 'UNKNOWN' (заполнение при
       группировках -- решение аналитики в Gold). NULL считается только пустая ячейка:
       литералы вроде 'NA' не превращаются в пропуск;
-    * date_added, seen_utc -> datetime64[ns, UTC]; timestamp -> datetime64[ns, Europe/Moscow];
+    - date_added, seen_utc -> datetime64[ns, UTC]; timestamp -> datetime64[ns, Europe/Moscow];
       hour_ts = timestamp.floor('1h').
 
     Таблица живёт в памяти: в Silver сохраняется только почасовой агрегат.
     """
     if df_raw is None:
+        source_path = raw_path or load_config().paths.raw.news_events
         str_cols = [*EVENTS_STRING_COLUMNS, "date_added"]
         df_raw = read_csv_raw(
-            raw_path,
+            source_path,
             dtype=dict.fromkeys(str_cols, str),
             keep_default_na=False,
             na_values=[""],
@@ -301,8 +289,13 @@ def clean_news_events(
     df = cast_numeric(df, EVENTS_NUMERIC_DTYPES, "news_events")
     df[EVENTS_STRING_COLUMNS] = df[EVENTS_STRING_COLUMNS].astype("string")
 
+    order_cols = (
+        ["event_id", "timestamp", "ingested_at"]
+        if "ingested_at" in df.columns
+        else ["event_id", "timestamp"]
+    )
     df = dedupe_keep_last(
-        df, key=["event_id"], order_by=["event_id", "timestamp"], source="news_events"
+        df, key=["event_id"], order_by=order_cols, source="news_events"
     )
     logger.info(
         f"[news_events] NULL в акторах оставлены как есть: actor1={int(df['actor1'].isna().sum()):,}, "
@@ -318,15 +311,6 @@ def add_mention_spikes(hourly: pd.DataFrame) -> pd.DataFrame:
     z = (x - mean) / std, где mean и std считаются по ПРЕДЫДУЩИМ 24 часам без текущего
     (rolling('24h', closed='left'), min_periods=6): всплеск не размывает собственную базу.
     mentions_spike = 1, если хотя бы один z > SPIKE_Z_THRESHOLD.
-
-    Ограничения:
-    * пока в предыдущих 24 часах меньше 6 наблюдений (начало выгрузки, длинные разрывы),
-      z = NaN и флаг = 0;
-    * при нулевом разбросе в окне z = NaN, флаг = 0;
-    * часы без событий отсутствуют в таблице и в базу не входят (нулями не считаются);
-    * окно 24 часа не убирает суточный ритм новостей: утренний рост относительно
-      ночной базы тоже может давать срабатывания. Для строгого поиска аномалий
-      нужна сезонная база (тот же час суток за предыдущие дни) -- это уже Gold.
     """
     hourly = hourly.sort_values("hour_ts").reset_index(drop=True)
     indexed = hourly.set_index("hour_ts")
@@ -383,45 +367,48 @@ def aggregate_news_events_hourly(events: pd.DataFrame) -> pd.DataFrame:
 # MOEX
 def clean_moex(
     df_raw: pd.DataFrame | None = None,
-    raw_path: str | Path = RAW_MOEX_PATH,
-    grid_start: str = GRID_START,
-    grid_end: str = GRID_END,
+    raw_path: str | Path | None = None,
+    grid_start: str | None = None,
+    grid_end: str | None = None,
 ) -> pd.DataFrame:
     """
     Часовые свечи индекса Мосбиржи на непрерывной почасовой сетке (ключ hour_ts).
 
-    * timestamp -> datetime64[ns, Europe/Moscow], hour_ts = floor('1h'),
-      дедупликация по hour_ts (сортировка по timestamp, keep='last');
-    * непрерывная сетка grid_start..grid_end (по умолчанию полный январь 2025, 744 часа),
+    - timestamp -> datetime64[ns, Europe/Moscow], hour_ts = floor('1h'),
+      дедупликация по hour_ts (сортировка по timestamp / ingested_at, keep='last');
+    - непрерывная сетка grid_start..grid_end (из config.ingestion),
       LEFT JOIN свечей на сетку;
-    * is_moex_trading_hour = 1, если в этом часе есть свеча MOEX, иначе 0;
-    * close заполняется последним известным значением (ffill) по всей сетке: ночные
-      часы, выходные и праздники получают цену закрытия последней торговой свечи.
-      Флаг is_moex_trading_hour = 0 позволяет отфильтровать такие часы;
-    * open / high / low / value / volume вне торговых часов остаются NULL: свечи в эти
-      часы нет, а оборот не является «последним известным значением». volume хранится
-      как nullable Int64;
-    * bfill не применяется: часы до первой свечи (до 2025-01-03 10:00) остаются с
-      close = NULL, чтобы не подтягивать в прошлое цену из будущего.
+    - is_moex_trading_hour = 1, если в этом часе есть свеча MOEX, иначе 0;
+    - close заполняется последним известным значением (ffill) по всей сетке;
+    - open / high / low / value / volume вне торговых часов остаются NULL;
+    - bfill не применяется, чтобы не подтягивать в прошлое цену из будущего.
     """
+    cfg = load_config()
     if df_raw is None:
-        df_raw = read_csv_raw(raw_path)
+        df_raw = read_csv_raw(raw_path or cfg.paths.raw.moex)
     require_columns(df_raw, MOEX_RAW_COLUMNS, "moex")
     rows_in = len(df_raw)
+
+    resolved_start = grid_start or f"{cfg.ingestion.start_date} 00:00:00"
+    resolved_end = grid_end or f"{cfg.ingestion.end_date} 23:00:00"
 
     df = df_raw.copy()
     df["timestamp"] = to_moscow_ts(df["timestamp"], "moex.timestamp")
     df["hour_ts"] = df["timestamp"].dt.floor(HOUR_FREQ)
     df = cast_numeric(df, MOEX_DTYPES, "moex")
-    df = dedupe_keep_last(df, key=["hour_ts"], order_by=["timestamp"], source="moex")
 
-    grid_index = pd.date_range(start=grid_start, end=grid_end, freq=HOUR_FREQ, tz=TZ).as_unit("ns")
+    order_cols = ["timestamp", "ingested_at"] if "ingested_at" in df.columns else ["timestamp"]
+    df = dedupe_keep_last(df, key=["hour_ts"], order_by=order_cols, source="moex")
+
+    grid_index = pd.date_range(
+        start=resolved_start, end=resolved_end, freq=HOUR_FREQ, tz=TZ
+    ).as_unit("ns")
     grid = pd.DataFrame({"hour_ts": grid_index})
 
     outside = int((~df["hour_ts"].isin(grid_index)).sum())
     if outside:
         logger.warning(
-            f"[moex] {outside:,} свечей вне сетки {grid_start} .. {grid_end} не попадут в moex_hourly"
+            f"[moex] {outside:,} свечей вне сетки {resolved_start} .. {resolved_end} не попадут в moex_hourly"
         )
 
     candles = df[["hour_ts", *MOEX_DTYPES]]
@@ -437,7 +424,7 @@ def clean_moex(
     close_null = int(hourly["close"].isna().sum())
     filled = total - trading - close_null
     logger.info(
-        f"[moex] строк до/после: {rows_in:,} -> {total:,} (сетка {grid_start} .. {grid_end}); "
+        f"[moex] строк до/после: {rows_in:,} -> {total:,} (сетка {resolved_start} .. {resolved_end}); "
         f"hour_ts: {hourly['hour_ts'].min()} .. {hourly['hour_ts'].max()}"
     )
     logger.info(
@@ -450,20 +437,63 @@ def clean_moex(
 
 # Запуск
 def run_clean_external(
-    weather_path: str | Path = SILVER_WEATHER_PATH,
-    news_path: str | Path = SILVER_NEWS_PATH,
-    news_events_path: str | Path = SILVER_NEWS_EVENTS_PATH,
-    moex_path: str | Path = SILVER_MOEX_PATH,
+    cfg: PipelineConfig | None = None,
+    weather_df_raw: pd.DataFrame | None = None,
+    news_df_raw: pd.DataFrame | None = None,
+    news_events_df_raw: pd.DataFrame | None = None,
+    moex_df_raw: pd.DataFrame | None = None,
+    load_to_db: bool = True,
 ) -> dict[str, pd.DataFrame]:
-    """Читает Bronze, сохраняет четыре почасовые таблицы Silver и возвращает их по именам."""
-    tables = {
-        "weather_hourly": (clean_weather(), weather_path),
-        "news_hourly": (aggregate_news_hourly(clean_news()), news_path),
-        "news_events_hourly": (aggregate_news_events_hourly(clean_news_events()), news_events_path),
-        "moex_hourly": (clean_moex(), moex_path),
+    """
+    Очищает внешние источники, сохраняет 4 почасовые таблицы Silver в Parquet
+    и (опционально) загружает их в PostgreSQL (схема silver).
+    """
+    cfg = cfg or load_config()
+    grid_start = f"{cfg.ingestion.start_date} 00:00:00"
+    grid_end = f"{cfg.ingestion.end_date} 23:00:00"
+
+    tables: dict[str, tuple[pd.DataFrame, Path]] = {
+        "weather_hourly": (
+            clean_weather(df_raw=weather_df_raw, raw_path=cfg.paths.raw.weather),
+            cfg.paths.silver.weather,
+        ),
+        "news_hourly": (
+            aggregate_news_hourly(
+                clean_news(df_raw=news_df_raw, raw_path=cfg.paths.raw.news)
+            ),
+            cfg.paths.silver.news_hourly,
+        ),
+        "news_events_hourly": (
+            aggregate_news_events_hourly(
+                clean_news_events(df_raw=news_events_df_raw, raw_path=cfg.paths.raw.news_events)
+            ),
+            cfg.paths.silver.news_events_hourly,
+        ),
+        "moex_hourly": (
+            clean_moex(
+                df_raw=moex_df_raw,
+                raw_path=cfg.paths.raw.moex,
+                grid_start=grid_start,
+                grid_end=grid_end,
+            ),
+            cfg.paths.silver.moex_hourly,
+        ),
     }
-    for table, path in tables.values():
-        write_parquet_idempotent(table, path, sort_by=["hour_ts"])
+
+    engine = get_engine(cfg.database.connection.url) if load_to_db else None
+    silver_schema = cfg.database.schemas.silver
+
+    for table_name, (table_df, path) in tables.items():
+        write_parquet_idempotent(table_df, path, sort_by=["hour_ts"])
+        if engine is not None:
+            write_df_to_postgres(
+                df=table_df,
+                table_name=table_name,
+                schema=silver_schema,
+                engine=engine,
+                if_exists="replace",
+            )
+
     return {name: table for name, (table, _) in tables.items()}
 
 
