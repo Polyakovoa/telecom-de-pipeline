@@ -19,6 +19,15 @@ class RawPathsConfig(BaseModel):
     moex: Path
 
 
+class QuarantinePathsConfig(BaseModel):
+    dir: Path
+    telecom: Path
+    weather: Path
+    news: Path
+    news_events: Path
+    moex: Path
+
+
 class SilverPathsConfig(BaseModel):
     dir: Path
     telecom: Path
@@ -26,6 +35,7 @@ class SilverPathsConfig(BaseModel):
     news_hourly: Path
     news_events_hourly: Path
     moex_hourly: Path
+    enriched_telecom: Path
 
 
 class GoldPathsConfig(BaseModel):
@@ -35,6 +45,7 @@ class GoldPathsConfig(BaseModel):
 
 class PathsConfig(BaseModel):
     raw: RawPathsConfig
+    quarantine: QuarantinePathsConfig
     silver: SilverPathsConfig
     gold: GoldPathsConfig
 

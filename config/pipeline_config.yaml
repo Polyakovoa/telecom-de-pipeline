@@ -10,13 +10,21 @@ paths:
     news: "data/raw/external/news.csv"
     news_events: "data/raw/external/news_events.csv"
     moex: "data/raw/external/moex.csv"
+  quarantine:
+    dir: "data/quarantine"
+    telecom: "data/quarantine/telecom_quarantine.parquet"
+    weather: "data/quarantine/weather_quarantine.parquet"
+    news: "data/quarantine/news_quarantine.parquet"
+    news_events: "data/quarantine/news_events_quarantine.parquet"
+    moex: "data/quarantine/moex_quarantine.parquet"
   silver:
     dir: "data/silver"
-    telecom: "data/silver/telecom.parquet"
-    weather: "data/silver/weather.parquet"
+    telecom: "data/silver/telecom_clean.parquet"
+    weather: "data/silver/weather_hourly.parquet"
     news_hourly: "data/silver/news_hourly.parquet"
     news_events_hourly: "data/silver/news_events_hourly.parquet"
     moex_hourly: "data/silver/moex_hourly.parquet"
+    enriched_telecom: "data/silver/enriched_telecom.parquet"
   gold:
     dir: "data/gold"
     features_mart: "data/gold/mart_telecom_features.parquet"
