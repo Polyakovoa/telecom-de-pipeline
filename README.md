@@ -1,94 +1,118 @@
 # Telecom & External Context Data Pipeline (Moscow)
 
-Инженерный пайплайн сбора, валидации, очистки и обогащения телеметрических данных базовых станций сотовой связи (г. Москва) внешними контекстными факторами — метеоусловиями, новостным фоном (GDELT) и индикаторами финансового рынка (MOEX) — с последующим построением аналитических витрин для мониторинга качества сети и выявления причин деградаций.
+Инженерный пайплайн сбора, валидации, очистки и обогащения телеметрических данных базовых станций сотовой связи (г. Москва) внешними контекстными факторами — метеоусловиями (**Open-Meteo**), новостным фоном и событиями (**GDELT 2.0**) и индикаторами финансового рынка (**MOEX ISS / IMOEX2**) — с последующим построением аналитических витрин в **PostgreSQL** и **Parquet** для мониторинга качества сети и выявления причин деградаций.
+
+---
 
 ## 🎯 Описание проекта, цели и задачи
 
 ### Контекст и проблематика
-В эксплуатации сотовых сетей колебания ключевых показателей эффективности (KPI) радиодоступа и нагрузки на базовые станции сотовой связи обусловлены не только внутренними техническими сбоями, но и внешними факторами: резкими изменениями погоды (осадки, перепады температур, ветер), резонансными городскими и информационными событиями, а также всплесками деловой активности. При разрозненном хранении телеметрии и внешних лент инженеры эксплуатации и аналитики лишены единого согласованного контура для корневого анализа инцидентов (Root Cause Analysis) и прогнозирования пиковых нагрузок.
+В эксплуатации сотовых сетей колебания ключевых показателей эффективности (KPI) радиодоступа и нагрузки на базовые станции сотовой связи обусловлены не только внутренними техническими сбоями, но и внешними факторами: резкими изменениями погоды (осадки, перепады температур, порывы ветра), резонансными городскими и информационными событиями, а также всплесками деловой активности в торговые часы биржи. При разрозненном хранении телеметрии и внешних лент инженеры эксплуатации и аналитики лишены единого согласованного контура для корневого анализа инцидентов (*Root Cause Analysis*) и прогнозирования пиковых нагрузок.
 
 ### Цель проекта
-Построить воспроизводимый, отказоустойчивый ETL/ELT-пайплайн по архитектуре **Medallion**, который объединяет сырую телеметрию базовых станций сотовой связи с внешними контекстными источниками в единую непротиворечивую аналитическую модель, обеспечивая автоматический контроль качества данных и готовность витрин для BI-аналитики и ML-моделирования.
+Построить воспроизводимый, идемпотентный ETL/ELT-конвейер по архитектуре **Medallion (`Bronze -> Quarantine -> Silver -> Gold`)**, который объединяет сырую телеметрию базовых станций сотовой связи с четырьмя внешними контекстными потоками в единую непротиворечивую аналитическую модель, обеспечивая автоматический контроль качества данных по 23 правилам и готовность витрин для SQL-аналитики, BI-дашборда и ML-моделирования.
 
 ### Ключевые задачи
-1. **Интеграция разнородных источников (Ingestion & Bronze):** организовать унифицированный прием пакетных выгрузок телеметрии базовых станций сотовой связи (`CSV`) и многоформатных внешних данных (`CSV` и `JSON` от погодных сервисов, GDELT и Московской биржи) с сохранением неизменяемого сырого слоя.
-2. **Контроль качества данных и карантин (Data Quality Gate):** внедрить автоматические проверки полноты, типов данных, уникальности ключей и физически допустимых диапазонов телеком-KPI; изолировать аномальные и поврежденные записи в карантин (`data/quarantine/`) с логированием причин отклонения.
-3. **Нормализация и временное выравнивание (Silver):** привести временные метки всех источников к единому часовому поясу (`Europe/Moscow`) и общей почасовой гранулярности, устранить дубликаты и выполнить обогащение телеметрии контекстными признаками.
-4. **Построение аналитических витрин (Gold):** сформировать целевые агрегированные витрины по базовым станциям сотовой связи (`mart_cell_kpi_hourly`, `mart_tower_aggregates`) и витрину мониторинга качества данных (`mart_dq_incidents`).
-5. **Оркестрация и воспроизводимость:** обеспечить детерминированный, идемпотентный запуск всех этапов конвейера и прозрачную документацию потоков данных (Data Lineage).
+1. **Интеграция разнородных источников (Ingestion & Bronze):** организовать унифицированный приём пакетных выгрузок телеметрии базовых станций (`CSV`) и многоформатных внешних данных (`CSV` и `JSON` от Open-Meteo, GDELT 2.0 и Московской биржи) с фиксацией неизменяемого сырого слоя и метаданных батча (`batch_id`, `ingested_at`).
+2. **Контроль качества данных и карантин (Data Quality Gate):** внедрить автоматические проверки по 6 категориям DQ (схема, полнота, уникальность, диапазоны + доменные инварианты, ссылочная целостность и свежесть); изолировать аномальные записи в карантин (`quarantine.*` и `data/quarantine/`) с сохранением исходного JSON и причин отклонения.
+3. **Нормализация и временное выравнивание (Silver):** привести временные метки всех 5 источников к единому часовому поясу (`Europe/Moscow`) и общей почасовой гранулярности (`1h`), выполнить детерминированную дедупликацию и обогатить телеметрию 36 контекстными признаками.
+4. **Построение аналитических витрин (Gold):** сформировать три целевые витрины в PostgreSQL и Parquet:
+   * `gold.mart_cell_kpi_hourly` — почасовая витрина KPI базовых станций со скользящими окнами (`3h`, `24h`), дельтами к норме вышки и индексом риска перегрузки;
+   * `gold.mart_tower_aggregates` — сводный профиль по базовым станциям с оценкой влияния погоды, новостных всплесков и торговых часов MOEX;
+   * `gold.mart_dq_incidents` — операционный реестр правил качества данных, счётчиков инцидентов и примеров брака.
+5. **Оркестрация, тестирование и визуализация:** обеспечить воспроизводимый запуск через единый CLI-оркестратор (`src/run_pipeline.py`) и Apache Airflow DAG, покрыть критическую логику автотестами `pytest` и развернуть интерактивный BI-дашборд на Streamlit.
+
+---
 
 ## 👥 Команда №18
 
-- **Поляков Олег Андреевич** *(тимлид)* — архитектура пайплайна, проектирование слоев Medallion, оркестрация и интеграция компонентов.
-- **Хлыстиков Валерий Валерьевич** — сбор и подготовка внешних данных (Weather, GDELT News/Events, MOEX).
-- **Руденко Максим Игоревич** — слой трансформации (Bronze → Silver), нормализация временных рядов, приведение часовых поясов и обогащение телеметрии.
-- **Вебер Юлия Григорьевна** — модуль качества данных (Data Quality checks), правила валидации KPI и маршрутизация аномалий в карантин.
-- **Сугоняев Артур Максимович** — проектирование витрин (Silver → Gold), SQL/аналитика, EDA и визуализация инсайтов.
+* **Поляков Олег Андреевич** *(тимлид)* — архитектура пайплайна, проектирование слоёв Medallion, оркестрация и интеграция компонентов.
+* **Хлыстиков Валерий Валерьевич** — сбор и подготовка внешних данных (Open-Meteo Weather, GDELT News/Events, MOEX).
+* **Руденко Максим Игоревич** — слой трансформации (`Bronze -> Silver`), нормализация временных рядов, приведение часовых поясов и обогащение телеметрии.
+* **Вебер Юлия Григорьевна** — модуль качества данных (Data Quality checks), правила валидации KPI и маршрутизация аномалий в карантин.
+* **Сугоняев Артур Максимович** — проектирование витрин (`Silver -> Gold`), SQL/аналитика, EDA и визуализация инсайтов.
+
+---
 
 ## 🏗 Архитектура данных (Medallion)
 
-1. **Bronze (`data/raw/`)** — неизменяемые исходные данные (телеком + внешние источники, воспроизводимые через `src/ingestion/fetch_external.py`):
-   * `data/raw/telecom/Telecom_Network_Data_Data_Engineer.csv` — синтетическая телеметрия базовых станций сотовой связи (KPI радиосети, нагрузка, деградации).
-   * `data/raw/external/weather.csv` — почасовые метеосводки по Москве (Open-Meteo Historical Weather API).
-   * `data/raw/external/news.csv` и `news_events.csv` — новостной поток и события по Москве из GDELT 2.0 Events (тональность, упоминания, категории CAMEO).
-   * `data/raw/external/moex.csv` — часовые свечи и обороты Московской биржи по индексу `IMOEX2` (MOEX ISS API).
-   * `data/raw/external/fetch_summary.json` — манифест метаданных и контроль полноты выгрузки внешних источников.
-2. **Silver (`data/silver/`)** — очищенные, дедуплицированные и нормализованные таблицы:
-   - Приведение временных меток к единому часовому поясу (`Europe/Moscow`) и согласование гранулярности (часовые бакеты).
-   - Объединение телеком-метрик с внешним контекстом (погода, новостной фон, рыночная динамика).
-3. **Gold (`data/gold/`)** — аналитические витрины:
-   - `mart_cell_kpi_hourly` — почасовые KPI по базовым станциям сотовой связи с привязкой к погодным условиям, новостному фону и биржевым индексам.
-   - `mart_tower_aggregates` — агрегаты нагрузки, доступности и деградаций по базовым станциям сотовой связи.
-   - `mart_dq_incidents` — журнал инцидентов и метрик качества данных (Data Quality).
+### 1. Источники и слой Bronze (`data/raw/` + `schema bronze`)
+* `data/raw/telecom/Telecom_Network_Data_Data_Engineer.csv` (**3 605 строк**) — почасовая телеметрия по 5 базовым станциям (`tower_id` 1..5): число абонентов (`users_connected`), скорости загрузки/отдачи (`download_speed`, `upload_speed`), задержка (`latency`), локальная погода (`weather`) и флаг перегрузки (`congestion`).
+* `data/raw/external/weather.csv` (**744 строки**) — почасовые метеосводки по Москве за январь 2025 г. (Open-Meteo Historical Weather API: температура, влажность, осадки, снег, давление, ветер, код WMO).
+* `data/raw/external/news.csv` (**8 287 строк**) — новостной поток по Москве из GDELT 2.0 DOC API (URL, время публикации, домен, тональность `tone`).
+* `data/raw/external/news_events.csv` (**31 299 строк**) — реестр событий по Москве из GDELT 2.0 Events (индекс конфликтности/кооперации Гольдштейна `goldstein_scale`, упоминания, источники).
+* `data/raw/external/moex.csv` (**295 строк**) — часовые торговые свечи и обороты Московской биржи по индексу `IMOEX2` (MOEX ISS API).
+* `data/raw/external/fetch_summary.json` — манифест метаданных и контроль полноты выгрузки внешних источников.
 
-**Контроль качества и карантин (`data/quarantine/`)** — сквозной шлюз (Quality Gate) при переходе из **Bronze** в **Silver**: проверка целостности, типов, дубликатов и допустимых диапазонов KPI; невалидные записи отводятся в карантин (`data/quarantine/`) с фиксацией причины отклонения, а метрики инцидентов фиксируются в `mart_dq_incidents`.
+### 2. Quality Gate и слой Quarantine (`data/quarantine/` + `schema quarantine`)
+Сквозной шлюз проверки контрактов перед загрузкой в Silver (**23 правила по 6 категориям**):
+1. **Schema** — проверка наличия всех обязательных колонок (критическая остановка при нарушении контракта).
+2. **Completeness** — контроль пропусков (`NULL`) в ключах и обязательных метриках.
+3. **Uniqueness** — выявление дубликатов по составным ключам (`(timestamp, tower_id)`, `event_id`, `(url, seen_utc)`, `hour_ts`).
+4. **Validity & Domain Invariants** — контроль физических диапазонов KPI и доменного инварианта перегрузки (`congestion == 1 -> latency >= 145.0 мс`).
+5. **Referential Integrity** — проверка принадлежности `tower_id` справочнику активных станций `{1, 2, 3, 4, 5}`.
+6. **Freshness** — контроль попадания временных меток в целевое окно наблюдения.
+
+Невалидные записи не отбрасываются молча и не искажают витрины, а изолируются в `quarantine.quarantine_records` с сохранением исходного JSON (`raw_payload`) и кодов сработавших правил.
+
+### 3. Слой Silver (`data/silver/` + `schema silver`)
+* `silver.telecom_clean` (**3 605 строк**) и `silver.dim_towers` (**5 строк**) — нормализация времени в `Europe/Moscow`, детерминированная дедупликация с разрешением поздних записей по `ingested_at DESC`.
+* `silver.weather_hourly` (**744 строки**) — почасовая метеосетка с категоризацией погоды (`ext_weather_category`) и флагом неблагоприятных условий (`is_bad_weather`).
+* `silver.news_hourly` (**743 строки**) и `silver.news_events_hourly` (**743 строки**) — почасовые агрегаты инфополя со скользящим 24-часовым z-score и флагом новостного всплеска (`mentions_spike`).
+* `silver.moex_hourly` (**744 строки**) — развёртка 295 торговых свечей на полную календарную сетку 744 часов; цена закрытия `moex_close` протянута через `ffill` с явным флагом `is_moex_trading_hour` (внеторговые `open/high/low/volume` сохранены как `NULL`).
+* `silver.enriched_telecom` (**3 605 строк × 49 колонок**) — объединённая таблица телеметрии и внешнего контекста (`LEFT JOIN` по `hour_ts` и `tower_id`).
+
+### 4. Слой Gold (`data/gold/` + `schema gold`)
+* `gold.mart_cell_kpi_hourly` (**3 605 строк × 61 колонка**) — почасовые KPI сот с расчётными метриками (`ul_dl_ratio`, `throughput_per_user`, `congestion_risk_score`), скользящими средними (`3h`, `24h`) и отклонениями от базового профиля вышки.
+* `gold.mart_tower_aggregates` (**5 строк × 25 колонок**) — сводный профиль каждой базовой станции с оценкой деградации KPI при плохой погоде, новостных всплесках и в торговые часы MOEX.
+* `gold.mart_dq_incidents` (**23 строки × 13 колонок**) — реестр всех 23 правил DQ с количеством инцидентов, долей брака, критичностью и диагностическими примерами.
 
 ~~~mermaid
 graph TD
     subgraph Sources ["Источники данных"]
         T[Telecom Telemetry CSV]
         W[Open-Meteo Weather API]
-        N[GDELT 2.0 Events API]
+        N[GDELT 2.0 Events & DOC API]
         M[MOEX ISS API / IMOEX2]
     end
 
-    subgraph Ingestion ["Stage 0: Ingestion (fetch_external.py)"]
-        ING[API Extract & Normalize to CSV]
+    subgraph Ingestion ["Stage 0-1: Ingestion"]
+        ING[fetch_external.py & Loaders]
     end
 
-    subgraph Bronze ["Bronze Layer (data/raw/)"]
-        BR_T[(raw/telecom/*.csv)]
-        BR_E[(raw/external/*.csv)]
+    subgraph Bronze ["Bronze Layer (data/raw/ + PostgreSQL bronze.*)"]
+        BR_T[(bronze.telecom_raw)]
+        BR_E[(bronze.weather / news / moex_raw)]
     end
 
-    subgraph Quality ["Quality Gate (Pandera + Rules)"]
+    subgraph Quality ["Quality Gate (23 rules / 6 DQ categories)"]
         DQ{DQ Validation}
-        Q[(Quarantine / data/quarantine/)]
+        Q[(Quarantine / quarantine_records)]
     end
 
     subgraph Silver ["Silver Layer (Parquet + PostgreSQL silver.*)"]
-        S_T[Cleaned Telecom Hourly]
-        S_E[Normalized External Context]
-        S_EN[Enriched Telecom + Context]
+        S_T[telecom_clean & dim_towers]
+        S_E[weather / news / moex_hourly]
+        S_EN[enriched_telecom: 3605 x 49]
     end
 
     subgraph Gold ["Gold Layer / Marts (Parquet + PostgreSQL gold.*)"]
-        G1[(mart_cell_kpi_hourly)]
-        G2[(mart_tower_aggregates)]
-        G3[(mart_dq_incidents)]
+        G1[(mart_cell_kpi_hourly: 3605 x 61)]
+        G2[(mart_tower_aggregates: 5 x 25)]
+        G3[(mart_dq_incidents: 23 x 13)]
     end
 
-    ORCH[Orchestration / CLI & DAGs]
+    ORCH[Orchestration: CLI run_pipeline.py & Airflow DAG]
 
     T --> BR_T
     W & N & M --> ING --> BR_E
 
     BR_T & BR_E --> DQ
     DQ -->|Invalid / Anomalies| Q
-    DQ -->|Incident Metrics| G3
+    DQ -->|Incident Summary| G3
     DQ -->|Valid Records| S_T & S_E
 
-    S_T & S_E -->|Time Alignment & Join| S_EN
+    S_T & S_E -->|Time Alignment & LEFT JOIN| S_EN
 
     S_EN --> G1
     S_EN --> G2
@@ -99,50 +123,120 @@ graph TD
     ORCH -.->|Schedules & Monitors| G1
 ~~~
 
+---
+
+## 📊 Скриншоты работы системы и BI-дашборда
+
+> 💡 **Инструкция по добавлению скриншотов:** сохраните снимки экрана в папку `docs/screenshots/` с указанными ниже именами — они автоматически отобразятся в README на GitHub.
+
+### 1. Оркестрация в Apache Airflow (`telecom_context_pipeline`)
+![Apache Airflow DAG](docs/screenshots/airflow_dag.png)
+*Успешный прогон DAG `telecom_context_pipeline` в Apache Airflow (`ingestion_bronze` → `quality_gate` → `silver_transform` → `gold_marts`) с записью всех слоёв Medallion в PostgreSQL.*
+
+### 2. Выполнение сквозного ETL-конвейера и Quality Gate
+![Запуск ETL-пайплайна](docs/screenshots/pipeline_run.png)
+*Лог выполнения `python -m src.run_pipeline`: загрузка 5 источников в Bronze, проверка 23 правил DQ, обогащение в Silver и материализация 3 витрин Gold в PostgreSQL.*
+
+### 3. Интерактивный BI-дашборд: Обзор KPI сети и анализ влияния внешних факторов
+![Дашборд — Обзор KPI](docs/screenshots/dashboard_kpi.png)
+*Динамика скорости загрузки, задержки, числа абонентов и композитного индекса риска перегрузки (`congestion_risk_score`) с наложением погодных и новостных событий.*
+
+### 4. Профиль базовых станций и мониторинг качества данных (Quarantine & DQ)
+![Дашборд — Качество данных](docs/screenshots/dashboard_dq.png)
+*Сравнительный анализ 5 базовых станций (`mart_tower_aggregates`) и операционный контроль правил DQ (`mart_dq_incidents`) с перехватом аномалий в карантин.*
+
+---
+
 ## 📂 Структура репозитория
 
 ~~~text
 telecom-de-pipeline/
+├── config/
+│   └── pipeline_config.yaml            # Единая конфигурация путей, БД, порогов DQ и признаков
+├── dags/
+│   └── telecom_context_pipeline_dag.py # Apache Airflow DAG (ingestion -> dq -> silver -> gold)
+├── dashboard/
+│   └── app.py                          # Интерактивный BI-дашборд на Streamlit + Plotly
 ├── data/
-│   ├── raw/                 # Слой Bronze: исходные CSV и JSON (хранятся в Git)
-│   │   ├── telecom/         # Телеметрия базовых станций сотовой связи
-│   │   └── external/        # Погода, новости и события GDELT, котировки MOEX
-│   ├── silver/              # Слой Silver: очищенные и нормализованные данные (gitignored)
-│   ├── gold/                # Слой Gold: итоговые аналитические витрины (gitignored)
-│   └── quarantine/          # Карантин невалидных записей (gitignored)
+│   ├── raw/                            # Слой Bronze: исходные CSV и JSON (хранятся в Git)
+│   │   ├── telecom/                    # Телеметрия базовых станций сотовой связи
+│   │   └── external/                   # Погода, новости и события GDELT, котировки MOEX
+│   ├── silver/                         # Слой Silver: очищенные и обогащённые Parquet (gitignored)
+│   ├── gold/                           # Слой Gold: целевые аналитические витрины Parquet (gitignored)
+│   └── quarantine/                     # Карантин невалидных записей и сводка DQ (gitignored)
+├── docs/
+│   ├── data_lineage.md                 # Карта потоков данных и сквозной пример трассировки брака
+│   └── screenshots/                    # Скриншоты работы пайплайна и дашборда для README
+├── notebooks/                          # EDA, разведочный анализ корреляций и визуализация
+├── sql/
+│   ├── 00_init_schemas.sql             # DDL-инициализация схем bronze, quarantine, silver, gold
+│   └── analytics_queries.sql           # Готовые аналитические SQL-запросы к витринам Gold
 ├── src/
-│   ├── ingestion/           # Скрипты загрузки и парсинга сырых данных
-│   ├── quality/             # Правила проверки качества данных (DQ checks) и маршрутизация в карантин
-│   ├── transformations/     # Очистка, нормализация времени и обогащение (Bronze -> Silver)
-│   └── marts/               # Построение аналитических витрин (Silver -> Gold)
-├── sql/                     # DDL-скрипты таблиц и аналитические SQL-запросы
-├── dags/                    # DAG-и оркестрации пайплайна
-├── notebooks/               # EDA, разведочный анализ корреляций и визуализация
-└── docs/                    # Схема потоков данных (Data Lineage) и документация моделей
+│   ├── ingestion/                      # Загрузка телеметрии и сбор внешних данных из API
+│   ├── quality/                        # Движок правил DQ (23 правила) и маршрутизация в карантин
+│   ├── transformations/                # Очистка, дедупликация, приведение сетки (1h) и обогащение
+│   ├── marts/                          # Построение 3 витрин слоя Gold
+│   ├── utils/                          # Конфиг, логирование, I/O Parquet/CSV и коннектор PostgreSQL
+│   └── run_pipeline.py                 # Единый CLI-оркестратор сквозного конвейера
+├── tests/
+│   └── test_pipeline.py                # Unit- и интеграционные тесты pytest (DQ, карантин, идемпотентность)
+├── docker-compose.yml                  # Развёртывание PostgreSQL 16 в Docker
+├── .env.example                        # Шаблон переменных окружения для подключения к БД
+└── requirements.txt                    # Зависимости Python
 ~~~
+
+---
 
 ## 🚀 Быстрый старт
 
-1. **Клонировать репозиторий и создать виртуальное окружение:**
-   ```bash
-   git clone https://github.com/Polyakovoa/telecom-de-pipeline.git
-   cd telecom-de-pipeline
-   python -m venv .venv
-   source .venv/bin/activate  # для Git Bash / Linux / macOS
-   pip install -r requirements.txt
-   ```
+### 1. Клонировать репозиторий и создать виртуальное окружение
+```bash
+git clone [https://github.com/Polyakovoa/telecom-de-pipeline.git](https://github.com/Polyakovoa/telecom-de-pipeline.git)
+cd telecom-de-pipeline
+python -m venv .venv
+source .venv/Scripts/activate  # для Windows Git Bash (или source .venv/bin/activate на Linux/macOS)
+pip install -r requirements.txt
+```
 
-2. **Настроить переменные окружения и поднять PostgreSQL 16 в Docker:**
-   ```bash
-   cp .env.example .env
-   docker compose up -d
-   docker compose ps  # убедиться, что контейнер telecom_dwh_postgres в статусе healthy
-   ```
-   При первом запуске PostgreSQL автоматически инициализирует целевые схемы (`silver`, `gold`) из `sql/00_init_schemas.sql`.
+### 2. Настроить переменные окружения и поднять PostgreSQL 16 в Docker
+```bash
+cp .env.example .env
+docker compose up -d
+docker compose ps  # убедиться, что контейнер telecom_dwh_postgres в статусе healthy
+```
+При первом запуске PostgreSQL автоматически инициализирует целевые схемы (`bronze`, `quarantine`, `silver`, `gold`) из `sql/00_init_schemas.sql`.
 
-3. **Подготовить / обновить слой Bronze (`data/raw/`):**
-   * Исходный датасет телекома уже размещён в `data/raw/telecom/`.
-   * Внешние данные в `data/raw/external/` уже подготовлены, но при необходимости их можно полностью пересобрать из открытых API (Open-Meteo, MOEX ISS, GDELT 2.0 — см. `docs/data_sources.md`) за нужный диапазон дат:
-     ```bash
-     python -m src.ingestion.fetch_external --start-date 2025-01-01 --end-date 2025-01-31 --sources all
-     ```
+### 3. Подготовить / обновить слой Bronze (`data/raw/`)
+* Исходный датасет телекома уже размещён в `data/raw/telecom/`.
+* Внешние данные в `data/raw/external/` уже подготовлены, но при необходимости их можно полностью пересобрать из открытых API (Open-Meteo, MOEX ISS, GDELT 2.0) за нужный диапазон дат:
+  ```bash
+  python -m src.ingestion.fetch_external --start-date 2025-01-01 --end-date 2025-01-31 --sources all
+  ```
+
+### 4. Запустить сквозной ETL-конвейер (`Bronze -> Quarantine -> Silver -> Gold`)
+```bash
+# Штатный прогон с записью Parquet и загрузкой всех слоёв в PostgreSQL
+python -m src.run_pipeline
+
+# Демонстрационный прогон с инъекцией синтетического брака для проверки карантина
+python -m src.run_pipeline --inject-dirty-sample && python -m src.run_pipeline
+```
+
+### 5. Запустить автотесты и интерактивный BI-дашборд
+```bash
+# Прогон unit- и интеграционных тестов (DQ, карантин, дедупликация, идемпотентность)
+pytest -v
+
+# Запуск аналитического дашборда (откроется на http://localhost:8501)
+streamlit run dashboard/app.py
+```
+
+---
+
+## 🔍 Примеры аналитических запросов (`sql/analytics_queries.sql`)
+
+Готовые SQL-запросы для проверки витрин в PostgreSQL находятся в файле [`sql/analytics_queries.sql`](sql/analytics_queries.sql), включая:
+* сводный профиль базовых станций и дельты деградации при плохой погоде, новостных всплесках и в торговые часы MOEX;
+* группировку KPI радиосети по погодным категориям Open-Meteo (`is_bad_weather`) и всплескам GDELT (`mentions_spike`);
+* топ-15 часов с максимальным индексом риска перегрузки (`congestion_risk_score`);
+* операционный аудит правил качества данных (`gold.mart_dq_incidents`) и записей в карантине (`quarantine.quarantine_records`).

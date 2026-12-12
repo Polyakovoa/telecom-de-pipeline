@@ -10,8 +10,14 @@ logger = get_logger(__name__)
 
 def get_db_engine(db_settings: DatabaseSettings) -> Engine:
     """Создает движок SQLAlchemy для подключения к PostgreSQL."""
+    import sqlalchemy as _sa
+
+    conn_url = db_settings.url
+    if _sa.__version__.startswith("1.") and "postgresql+psycopg://" in conn_url:
+        conn_url = conn_url.replace("postgresql+psycopg://", "postgresql+psycopg2://", 1)
+
     engine = create_engine(
-        db_settings.url,
+        conn_url,
         pool_pre_ping=True,
     )
     return engine

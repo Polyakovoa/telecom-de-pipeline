@@ -8,13 +8,15 @@
 
 from datetime import datetime, timedelta
 from pathlib import Path
+import os
 import sys
 
 from airflow import DAG
 from airflow.operators.python import PythonOperator
 
 # Добавляем корень репозитория в PYTHONPATH для импорта модулей src.*
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+_CANDIDATE_PROJECT = Path("/opt/airflow/project")
+PROJECT_ROOT = _CANDIDATE_PROJECT if _CANDIDATE_PROJECT.exists() else Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -44,6 +46,7 @@ DEFAULT_ARGS = {
 
 def task_ingestion_bronze(**context) -> str:
     """Шаг 1: Загрузка сырых источников и запись в слой Bronze PostgreSQL."""
+    os.chdir(PROJECT_ROOT)
     cfg = load_config(CONFIG_PATH)
     batch_id = generate_batch_id()
     load_telecom_raw(cfg=cfg, batch_id=batch_id, save_to_bronze_db=True)
@@ -53,12 +56,14 @@ def task_ingestion_bronze(**context) -> str:
 
 def task_quality_gate(**context) -> None:
     """Шаг 2: Валидация по 6 категориям DQ и маршрутизация брака в карантин."""
+    os.chdir(PROJECT_ROOT)
     cfg = load_config(CONFIG_PATH)
     run_quality_gate(cfg=cfg, save_quarantine=True, load_to_db=True)
 
 
 def task_silver_transform(**context) -> None:
     """Шаг 3: Очистка, дедупликация и обогащение телеметрии в слой Silver."""
+    os.chdir(PROJECT_ROOT)
     cfg = load_config(CONFIG_PATH)
     valid_tel, valid_ext, _, _ = run_quality_gate(
         cfg=cfg, save_quarantine=False, load_to_db=False
@@ -88,6 +93,7 @@ def task_silver_transform(**context) -> None:
 
 def task_gold_marts(**context) -> None:
     """Шаг 4: Построение 3 целевых аналитических витрин в слой Gold."""
+    os.chdir(PROJECT_ROOT)
     cfg = load_config(CONFIG_PATH)
     mart_kpi = run_mart_cell_kpi_hourly(cfg=cfg, load_to_db=True)
     run_mart_tower_aggregates(cfg=cfg, kpi_hourly_df=mart_kpi, load_to_db=True)
