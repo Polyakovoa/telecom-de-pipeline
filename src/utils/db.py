@@ -1,3 +1,4 @@
+from sqlalchemy import text
 import pandas as pd
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
@@ -41,6 +42,8 @@ def write_df_to_postgres_idempotent(
     logger.info(f"Запись в БД: {schema}.{table_name} (строк: {len(df):,}, режим: {if_exists})")
 
     with engine.begin() as conn:
+        if schema:
+            conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema}"))
         df.to_sql(
             name=table_name,
             con=conn,
