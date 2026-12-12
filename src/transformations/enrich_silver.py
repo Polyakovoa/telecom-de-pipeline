@@ -1,24 +1,24 @@
 """
 Этап 5 (Bronze -> Silver): обогащение очищенной телеметрии внешним контекстом.
 
-Вход (data/silver/):
+Вход (data/silver/ или DataFrame из предыдущих шагов):
     telecom_clean.parquet        -- базовая таблица фактов, PK (hour_ts, tower_id)
     weather_hourly.parquet       -- LEFT JOIN ON hour_ts
     news_hourly.parquet          -- LEFT JOIN ON hour_ts
     news_events_hourly.parquet   -- LEFT JOIN ON hour_ts
     moex_hourly.parquet          -- LEFT JOIN ON hour_ts
     dim_towers.parquet           -- LEFT JOIN ON tower_id
-Выход:
+Выход (Parquet + PostgreSQL схема silver):
     data/silver/enriched_telecom.parquet -- PK (hour_ts, tower_id)
 
 Запуск из корня репозитория (после clean_telecom и clean_external):
     python -m src.transformations.enrich_silver
 
 Имена в обогащённой таблице:
-* timestamp остаётся только от телеметрии (timestamp погоды отбрасывается);
-* колонки MOEX получают префикс moex_ (moex_open ... moex_volume),
+- timestamp остаётся только от телеметрии (timestamp погоды отбрасывается);
+- колонки MOEX получают префикс moex_ (moex_open ... moex_volume),
   флаг is_moex_trading_hour имя не меняет;
-* source из dim_towers -> tower_source.
+- source из dim_towers -> tower_source.
 
 Защита от битых данных: дубли по ключу во внешней таблице размножили бы строки
 телеметрии, поэтому ключи проверяются до джойна, а число строк -- после каждого
@@ -26,30 +26,21 @@
 """
 
 from collections.abc import Sequence
-from pathlib import Path
 
 import pandas as pd
 
-from src.transformations.clean_external import (
-    SILVER_MOEX_PATH,
-    SILVER_NEWS_EVENTS_PATH,
-    SILVER_NEWS_PATH,
-    SILVER_WEATHER_PATH,
-)
 from src.transformations.clean_telecom import (
     HOUR_FREQ,
-    SILVER_DIM_TOWERS_PATH,
-    SILVER_TELECOM_PATH,
     TZ,
     print_summary,
     require_columns,
 )
+from src.utils.config import PipelineConfig, load_config
+from src.utils.db import get_engine, write_df_to_postgres
 from src.utils.io import read_parquet, write_parquet_idempotent
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
-
-SILVER_ENRICHED_PATH = Path("data/silver/enriched_telecom.parquet")
 
 HOUR_TS_DTYPE = f"datetime64[ns, {TZ}]"
 ENRICHED_PK = ["hour_ts", "tower_id"]
@@ -57,24 +48,25 @@ MOEX_PREFIX = "moex_"
 MOEX_KEEP_NAMES = ("hour_ts", "is_moex_trading_hour")
 
 
-def ensure_hour_ts(df: pd.DataFrame, name: str) -> pd.DataFrame:
+def ensure_hour_ts(df: pd.DataFrame, name: str, tz: str = TZ) -> pd.DataFrame:
     """
     Гарантирует, что hour_ts имеет тип datetime64[ns, Europe/Moscow] и выровнен по часу.
 
     tz-aware значения в другой зоне или единице приводятся с предупреждением;
     naive-значения -- ошибка (зону угадывать нельзя).
     """
+    target_dtype = f"datetime64[ns, {tz}]"
     require_columns(df, ["hour_ts"], name)
     col = df["hour_ts"]
     if not pd.api.types.is_datetime64_any_dtype(col):
-        raise TypeError(f"[{name}] hour_ts имеет тип {col.dtype}, ожидается {HOUR_TS_DTYPE}")
+        raise TypeError(f"[{name}] hour_ts имеет тип {col.dtype}, ожидается {target_dtype}")
     if col.dt.tz is None:
-        raise ValueError(f"[{name}] hour_ts без таймзоны (naive), ожидается {HOUR_TS_DTYPE}")
+        raise ValueError(f"[{name}] hour_ts без таймзоны (naive), ожидается {target_dtype}")
 
-    if str(col.dtype) != HOUR_TS_DTYPE:
-        logger.warning(f"[{name}] hour_ts имеет тип {col.dtype}, привожу к {HOUR_TS_DTYPE}")
+    if str(col.dtype) != target_dtype:
+        logger.warning(f"[{name}] hour_ts имеет тип {col.dtype}, привожу к {target_dtype}")
         df = df.copy()
-        df["hour_ts"] = col.dt.tz_convert(TZ).dt.as_unit("ns")
+        df["hour_ts"] = col.dt.tz_convert(tz).dt.as_unit("ns")
 
     not_floored = int((df["hour_ts"] != df["hour_ts"].dt.floor(HOUR_FREQ)).sum())
     if not_floored:
@@ -147,6 +139,7 @@ def enrich_telecom(
     news_events: pd.DataFrame,
     moex: pd.DataFrame,
     dim_towers: pd.DataFrame,
+    tz: str = TZ,
 ) -> pd.DataFrame:
     """
     LEFT JOIN телеметрии (базовая таблица) с внешним контекстом по hour_ts и со
@@ -155,7 +148,7 @@ def enrich_telecom(
     Число строк результата всегда равно числу строк telecom: часы без внешних данных
     остаются с NULL (доли NULL пишутся в лог), синтетические строки не создаются.
     """
-    telecom = ensure_hour_ts(telecom, "telecom_clean")
+    telecom = ensure_hour_ts(telecom, "telecom_clean", tz=tz)
     require_columns(telecom, ENRICHED_PK, "telecom_clean")
     require_columns(dim_towers, ["tower_id"], "dim_towers")
 
@@ -176,7 +169,7 @@ def enrich_telecom(
         "moex_hourly": moex,
     }
     for name in hourly_tables:
-        hourly_tables[name] = ensure_hour_ts(hourly_tables[name], name)
+        hourly_tables[name] = ensure_hour_ts(hourly_tables[name], name, tz=tz)
         assert_unique_key(hourly_tables[name], ["hour_ts"], name)
 
     enriched = telecom
@@ -205,24 +198,50 @@ def enrich_telecom(
 
 
 def run_enrich_silver(
-    telecom_path: str | Path = SILVER_TELECOM_PATH,
-    weather_path: str | Path = SILVER_WEATHER_PATH,
-    news_path: str | Path = SILVER_NEWS_PATH,
-    news_events_path: str | Path = SILVER_NEWS_EVENTS_PATH,
-    moex_path: str | Path = SILVER_MOEX_PATH,
-    dim_towers_path: str | Path = SILVER_DIM_TOWERS_PATH,
-    output_path: str | Path = SILVER_ENRICHED_PATH,
+    cfg: PipelineConfig | None = None,
+    telecom: pd.DataFrame | None = None,
+    weather: pd.DataFrame | None = None,
+    news: pd.DataFrame | None = None,
+    news_events: pd.DataFrame | None = None,
+    moex: pd.DataFrame | None = None,
+    dim_towers: pd.DataFrame | None = None,
+    load_to_db: bool = True,
 ) -> pd.DataFrame:
-    """Читает таблицы Silver, обогащает телеметрию и сохраняет enriched_telecom.parquet."""
+    """
+    Читает таблицы Silver (или принимает готовые DataFrame из памяти),
+    обогащает телеметрию, сохраняет enriched_telecom.parquet и загружает в PostgreSQL.
+    """
+    cfg = cfg or load_config()
+    silver_paths = cfg.paths.silver
+
     enriched = enrich_telecom(
-        telecom=read_parquet(telecom_path),
-        weather=read_parquet(weather_path),
-        news=read_parquet(news_path),
-        news_events=read_parquet(news_events_path),
-        moex=read_parquet(moex_path),
-        dim_towers=read_parquet(dim_towers_path),
+        telecom=telecom if telecom is not None else read_parquet(silver_paths.telecom),
+        weather=weather if weather is not None else read_parquet(silver_paths.weather),
+        news=news if news is not None else read_parquet(silver_paths.news_hourly),
+        news_events=(
+            news_events if news_events is not None else read_parquet(silver_paths.news_events_hourly)
+        ),
+        moex=moex if moex is not None else read_parquet(silver_paths.moex_hourly),
+        dim_towers=(
+            dim_towers
+            if dim_towers is not None
+            else read_parquet(silver_paths.dir / "dim_towers.parquet")
+        ),
+        tz=cfg.project.timezone,
     )
-    write_parquet_idempotent(enriched, output_path, sort_by=ENRICHED_PK)
+
+    write_parquet_idempotent(enriched, silver_paths.enriched_telecom, sort_by=ENRICHED_PK)
+
+    if load_to_db:
+        engine = get_engine(cfg.database.connection.url)
+        write_df_to_postgres(
+            df=enriched,
+            table_name="enriched_telecom",
+            schema=cfg.database.schemas.silver,
+            engine=engine,
+            if_exists="replace",
+        )
+
     return enriched
 
 
