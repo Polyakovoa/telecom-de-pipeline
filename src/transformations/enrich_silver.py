@@ -36,7 +36,7 @@ from src.transformations.clean_telecom import (
     require_columns,
 )
 from src.utils.config import PipelineConfig, load_config
-from src.utils.db import get_engine, write_df_to_postgres
+from src.utils.db import get_db_engine, write_df_to_postgres_idempotent
 from src.utils.io import read_parquet, write_parquet_idempotent
 from src.utils.logger import get_logger
 
@@ -233,8 +233,8 @@ def run_enrich_silver(
     write_parquet_idempotent(enriched, silver_paths.enriched_telecom, sort_by=ENRICHED_PK)
 
     if load_to_db:
-        engine = get_engine(cfg.database.connection.url)
-        write_df_to_postgres(
+        engine = get_db_engine(cfg.database.connection)
+        write_df_to_postgres_idempotent(
             df=enriched,
             table_name="enriched_telecom",
             schema=cfg.database.schemas.silver,

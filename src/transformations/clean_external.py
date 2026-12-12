@@ -31,7 +31,7 @@ from src.transformations.clean_telecom import (
     to_moscow_ts,
 )
 from src.utils.config import PipelineConfig, load_config
-from src.utils.db import get_engine, write_df_to_postgres
+from src.utils.db import get_db_engine, write_df_to_postgres_idempotent
 from src.utils.io import read_csv_raw, write_parquet_idempotent
 from src.utils.logger import get_logger
 
@@ -480,13 +480,13 @@ def run_clean_external(
         ),
     }
 
-    engine = get_engine(cfg.database.connection.url) if load_to_db else None
+    engine = get_db_engine(cfg.database.connection) if load_to_db else None
     silver_schema = cfg.database.schemas.silver
 
     for table_name, (table_df, path) in tables.items():
         write_parquet_idempotent(table_df, path, sort_by=["hour_ts"])
         if engine is not None:
-            write_df_to_postgres(
+            write_df_to_postgres_idempotent(
                 df=table_df,
                 table_name=table_name,
                 schema=silver_schema,

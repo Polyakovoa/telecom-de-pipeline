@@ -25,7 +25,7 @@ from pathlib import Path
 import pandas as pd
 
 from src.utils.config import PipelineConfig, load_config
-from src.utils.db import get_engine, write_df_to_postgres
+from src.utils.db import get_db_engine, write_df_to_postgres_idempotent
 from src.utils.io import read_csv_raw, write_parquet_idempotent
 from src.utils.logger import get_logger
 
@@ -318,16 +318,16 @@ def run_clean_telecom(
     write_parquet_idempotent(dim_towers, dim_towers_path, sort_by=["tower_id"])
 
     if load_to_db:
-        engine = get_engine(cfg.database.connection.url)
+        engine = get_db_engine(cfg.database.connection)
         silver_schema = cfg.database.schemas.silver
-        write_df_to_postgres(
+        write_df_to_postgres_idempotent(
             df=telecom,
             table_name="telecom_clean",
             schema=silver_schema,
             engine=engine,
             if_exists="replace",
         )
-        write_df_to_postgres(
+        write_df_to_postgres_idempotent(
             df=dim_towers,
             table_name="dim_towers",
             schema=silver_schema,
