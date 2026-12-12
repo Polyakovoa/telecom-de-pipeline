@@ -1,14 +1,18 @@
-#!.venv/bin/python3
 """Витрина mart_tower_aggregates: сводные агрегаты по базовым станциям.
 
 Источник: data/gold/mart_cell_kpi_hourly.parquet
-Выход:    data/gold/mart_tower_aggregates.parquet
+Выход:    data/gold/mart_tower_aggregates.parquet + PostgreSQL gold.mart_tower_aggregates
 Гранулярность: 1 строка = tower_id (за весь период источника)
 """
-import os
-import sys
 
 import pandas as pd
+
+from src.utils.config import PipelineConfig, load_config
+from src.utils.db import get_db_engine, write_df_to_postgres_idempotent
+from src.utils.io import read_parquet, write_parquet_idempotent
+from src.utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 LOAD_METRICS = ["users_connected", "latency", "download_speed", "upload_speed"]
 
@@ -20,7 +24,6 @@ CORR_PAIRS = {
     "corr_latency_wind_speed": ("latency", "wind_speed_10m"),
     "corr_users_news_events": ("users_connected", "events_count"),
     "corr_latency_news_tone": ("latency", "avg_tone_news"),
-    "corr_users_moex_close": ("users_connected", "moex_close"),
 }
 
 
@@ -49,12 +52,16 @@ def build_mart(df: pd.DataFrame) -> pd.DataFrame:
     # прокси доступности: доля часов без деградации
     agg["availability_share"] = 1.0 - agg["degradation_share"]
 
-    corrs = g.apply(
-        lambda x: pd.Series(
-            {name: x[a].corr(x[b]) for name, (a, b) in CORR_PAIRS.items()}
-        ),
-        include_groups=False,
-    ).reset_index()
+    def _tower_corrs(group: pd.DataFrame) -> pd.Series:
+        res = {name: group[a].corr(group[b]) for name, (a, b) in CORR_PAIRS.items()}
+        # Корреляцию с MOEX считаем строго по реальным торговым часам
+        trading = group[group["is_moex_trading_hour"] == 1]
+        res["corr_users_moex_close"] = (
+            trading["users_connected"].corr(trading["moex_close"]) if len(trading) > 1 else float("nan")
+        )
+        return pd.Series(res)
+
+    corrs = g.apply(_tower_corrs, include_groups=False).reset_index()
 
     mart = agg.merge(corrs, on="tower_id").sort_values("tower_id").reset_index(drop=True)
 
@@ -65,12 +72,32 @@ def build_mart(df: pd.DataFrame) -> pd.DataFrame:
     return mart
 
 
-if __name__ == "__main__":
-    src_path = sys.argv[1] if len(sys.argv) > 1 else "data/gold/mart_cell_kpi_hourly.parquet"
-    out_path = sys.argv[2] if len(sys.argv) > 2 else "data/gold/mart_tower_aggregates.parquet"
+def run_mart_tower_aggregates(
+    cfg: PipelineConfig | None = None,
+    kpi_hourly_df: pd.DataFrame | None = None,
+    load_to_db: bool = True,
+) -> pd.DataFrame:
+    """Строит витрину mart_tower_aggregates, сохраняет в Parquet и загружает в PostgreSQL."""
+    cfg = cfg or load_config()
+    df = kpi_hourly_df if kpi_hourly_df is not None else read_parquet(cfg.paths.gold.cell_kpi_hourly)
 
-    df = pd.read_parquet(src_path)
     mart = build_mart(df)
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    mart.to_parquet(out_path, index=False)
-    print(f"mart_tower_aggregates: {mart.shape[0]} rows, {mart.shape[1]} cols -> {out_path}")
+    out_path = cfg.paths.gold.tower_aggregates
+    write_parquet_idempotent(mart, out_path, sort_by=["tower_id"])
+
+    if load_to_db:
+        engine = get_db_engine(cfg.database.connection)
+        write_df_to_postgres_idempotent(
+            df=mart,
+            table_name="mart_tower_aggregates",
+            schema=cfg.database.schemas.gold,
+            engine=engine,
+            if_exists="replace",
+        )
+
+    logger.info(f"mart_tower_aggregates: {mart.shape[0]:,} rows, {mart.shape[1]} cols -> {out_path}")
+    return mart
+
+
+if __name__ == "__main__":
+    run_mart_tower_aggregates()

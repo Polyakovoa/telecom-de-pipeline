@@ -1,15 +1,19 @@
-#!.venv/bin/python3
 """Витрина mart_cell_kpi_hourly: почасовые KPI вышек с дельтами,
 новостным контекстом GDELT и скользящими корреляциями.
 
 Источник: data/silver/enriched_telecom.parquet
-Выход:    data/gold/mart_cell_kpi_hourly.parquet
+Выход:    data/gold/mart_cell_kpi_hourly.parquet + PostgreSQL gold.mart_cell_kpi_hourly
 Гранулярность: 1 строка = (tower_id, hour_ts)
 """
-import os
-import sys
 
 import pandas as pd
+
+from src.utils.config import PipelineConfig, load_config
+from src.utils.db import get_db_engine, write_df_to_postgres_idempotent
+from src.utils.io import read_parquet, write_parquet_idempotent
+from src.utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 METRICS_1H = ["users_connected", "latency", "download_speed", "upload_speed"]
 METRICS_24H = ["users_connected", "latency"]
@@ -52,24 +56,47 @@ def add_rolling_correlations(df: pd.DataFrame) -> pd.DataFrame:
         ("corr_users_latency_roll24h", "users_connected"),
         ("corr_news_latency_roll24h", "events_count"),
     ]:
-        s = df.groupby("tower_id", group_keys=False).apply(lambda x: corr(x, col), include_groups=False)
+        s = df.groupby("tower_id", group_keys=False).apply(
+            lambda x: corr(x, col), include_groups=False
+        )
         df[name] = s.astype("float32")
     return df
 
 
 def build_mart(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.copy()
     df = add_deltas(df)
     df = add_news_features(df)
     df = add_rolling_correlations(df)
     return df.sort_values(["tower_id", "hour_ts"]).reset_index(drop=True)
 
 
-if __name__ == "__main__":
-    src_path = sys.argv[1] if len(sys.argv) > 1 else "data/silver/enriched_telecom.parquet"
-    out_path = sys.argv[2] if len(sys.argv) > 2 else "data/gold/mart_cell_kpi_hourly.parquet"
+def run_mart_cell_kpi_hourly(
+    cfg: PipelineConfig | None = None,
+    enriched_df: pd.DataFrame | None = None,
+    load_to_db: bool = True,
+) -> pd.DataFrame:
+    """Строит витрину mart_cell_kpi_hourly, сохраняет в Parquet и загружает в PostgreSQL."""
+    cfg = cfg or load_config()
+    df = enriched_df if enriched_df is not None else read_parquet(cfg.paths.silver.enriched_telecom)
 
-    df = pd.read_parquet(src_path)
     mart = build_mart(df)
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    mart.to_parquet(out_path, index=False)
-    print(f"mart_cell_kpi_hourly: {mart.shape[0]} rows, {mart.shape[1]} cols -> {out_path}")
+    out_path = cfg.paths.gold.cell_kpi_hourly
+    write_parquet_idempotent(mart, out_path, sort_by=["tower_id", "hour_ts"])
+
+    if load_to_db:
+        engine = get_db_engine(cfg.database.connection)
+        write_df_to_postgres_idempotent(
+            df=mart,
+            table_name="mart_cell_kpi_hourly",
+            schema=cfg.database.schemas.gold,
+            engine=engine,
+            if_exists="replace",
+        )
+
+    logger.info(f"mart_cell_kpi_hourly: {mart.shape[0]:,} rows, {mart.shape[1]} cols -> {out_path}")
+    return mart
+
+
+if __name__ == "__main__":
+    run_mart_cell_kpi_hourly()
