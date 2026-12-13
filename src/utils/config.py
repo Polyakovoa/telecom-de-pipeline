@@ -69,9 +69,9 @@ class DatabaseSettings(BaseSettings):
 
     host: str = Field(default="localhost", validation_alias="POSTGRES_HOST")
     port: int = Field(default=5432, validation_alias="POSTGRES_PORT")
-    db: str = Field(default="telecom_dw", validation_alias="POSTGRES_DB")
-    user: str = Field(default="telecom_user", validation_alias="POSTGRES_USER")
-    password: str = Field(default="telecom_pass", validation_alias="POSTGRES_PASSWORD")
+    db: str = Field(default="telecom_dwh", validation_alias="POSTGRES_DB")
+    user: str = Field(default="dwh_user", validation_alias="POSTGRES_USER")
+    password: str = Field(default="change_me", validation_alias="POSTGRES_PASSWORD")
 
     @property
     def url(self) -> str:

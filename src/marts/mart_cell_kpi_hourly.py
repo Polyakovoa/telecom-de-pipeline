@@ -57,7 +57,8 @@ def add_rolling_correlations(df: pd.DataFrame) -> pd.DataFrame:
         ("corr_news_latency_roll24h", "events_count"),
     ]:
         s = df.groupby("tower_id", group_keys=False).apply(
-            lambda x: corr(x, col)
+            lambda x: corr(x, col),
+            include_groups=False,
         )
         df[name] = s.astype("float32")
     return df

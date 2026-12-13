@@ -112,7 +112,7 @@ def test_silver_deduplication_prefers_latest_ingested_at(cfg):
         }
     )
 
-    cleaned = clean_telecom(df, cfg)
+    cleaned = clean_telecom(df_raw=df, tz=cfg.project.timezone)
     assert len(cleaned) == 1
     assert int(cleaned["users_connected"].iloc[0]) == 333
     assert cleaned["telecom_weather"].iloc[0] == "Rain"

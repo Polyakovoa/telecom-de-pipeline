@@ -61,7 +61,7 @@ def build_mart(df: pd.DataFrame) -> pd.DataFrame:
         )
         return pd.Series(res)
 
-    corrs = g.apply(_tower_corrs).reset_index()
+    corrs = g.apply(_tower_corrs, include_groups=False).reset_index()
 
     mart = agg.merge(corrs, on="tower_id").sort_values("tower_id").reset_index(drop=True)
 

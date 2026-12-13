@@ -17,6 +17,7 @@ from urllib3.util.retry import Retry
 from src.utils.config import PipelineConfig, load_config
 from src.utils.logger import get_logger
 
+truststore.inject_into_ssl()
 logger = get_logger(__name__)
 
 # Координаты центра Москвы
