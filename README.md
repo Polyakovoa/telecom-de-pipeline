@@ -161,41 +161,65 @@ graph TD
 ```text
 telecom-de-pipeline/
 ├── config/
-│   └── pipeline_config.yaml            # Единая конфигурация путей, БД, порогов DQ и признаков
+│   └── pipeline_config.yaml               # Единая конфигурация путей, БД, порогов DQ и признаков
 ├── dags/
-│   └── telecom_context_pipeline_dag.py # Apache Airflow DAG (ingestion -> dq -> silver -> gold)
+│   └── telecom_context_pipeline_dag.py    # Apache Airflow DAG (ingestion -> dq -> silver -> gold)
 ├── data/
-│   ├── raw/                            # Слой Bronze: исходные CSV и JSON (хранятся в Git)
-│   │   ├── telecom/                    # Телеметрия базовых станций сотовой связи
-│   │   └── external/                   # Погода, новости и события GDELT, котировки MOEX
-│   ├── silver/                         # Слой Silver: очищенные и обогащённые Parquet (gitignored)
-│   ├── gold/                           # Слой Gold: целевые аналитические витрины Parquet (gitignored)
-│   └── quarantine/                     # Карантин невалидных записей и сводка DQ (gitignored)
+│   ├── raw/                               # Слой Bronze: исходные CSV и JSON (хранятся в Git)
+│   │   ├── telecom/                       # Телеметрия базовых станций сотовой связи
+│   │   └── external/                      # Погода, новости и события GDELT, котировки MOEX
+│   ├── processed/                         # Промежуточные артефакты обработки
+│   ├── silver/                            # Слой Silver: очищенные и обогащённые Parquet (gitignored)
+│   ├── gold/                              # Слой Gold: целевые аналитические витрины Parquet (gitignored)
+│   └── quarantine/                        # Карантин невалидных записей и сводка DQ (gitignored)
 ├── docs/
-│   ├── data_contracts.md               # Схемы и контракты слоёв Bronze / Silver / Gold
-│   ├── data_lineage.md                 # Карта потоков данных и сквозной пример трассировки брака
-│   └── screenshots/                    # Скриншоты работы пайплайна и дашборда для README
+│   ├── data_contracts.md                  # Схемы и контракты слоёв Bronze / Silver / Gold
+│   ├── data_lineage.md                    # Карта потоков данных и сквозной пример трассировки брака
+│   ├── data_sources.md                    # Описание источников данных и API
+│   ├── implementation_plan.md             # План реализации пайплайна
+│   └── screenshots/                       # Скриншоты работы пайплайна и дашборда для README
 ├── notebooks/
-│   └── 01_eda_raw_profiling.ipynb      # EDA, разведочный анализ корреляций и визуализация
+│   └── 01_eda_raw_profiling.ipynb         # EDA, разведочный анализ корреляций и визуализация
 ├── sql/
-│   ├── 00_init_schemas.sql             # DDL-инициализация схем silver и gold
-│   └── analytics_queries.sql           # Готовые аналитические SQL-запросы к витринам Gold
+│   ├── 00_init_schemas.sql                # DDL-инициализация схем silver и gold
+│   └── analytics_queries.sql              # Готовые аналитические SQL-запросы к витринам Gold
 ├── src/
-│   ├── ingestion/                      # Загрузка телеметрии и сбор внешних данных из API
-│   ├── quality/                        # Движок правил DQ (23 правила) и маршрутизация в карантин
-│   ├── transformations/                # Очистка, дедупликация, приведение сетки (1h) и обогащение
-│   ├── marts/                          # Построение 3 витрин слоя Gold
-│   ├── utils/                          # Конфиг (Pydantic), логирование, атомарный I/O и PostgreSQL
-│   └── run_pipeline.py                 # Единый CLI-оркестратор сквозного конвейера
-├── streamlit_app/
-│   ├── Home.py                         # Главная страница многостраничного BI-дашборда
-│   └── pages/                          # Страницы KPI Hourly, Tower Aggregates и DQ Monitor
+│   ├── ingestion/                         # Выгрузка внешних API и загрузка в Bronze
+│   │   ├── external_loader.py
+│   │   ├── fetch_external.py
+│   │   └── telecom_loader.py
+│   ├── quality/                           # Движок правил DQ (23 правила) и маршрутизация в карантин
+│   │   ├── rules.py
+│   │   └── validator.py
+│   ├── transformations/                   # Очистка, дедупликация, приведение сетки (1h) и обогащение
+│   │   ├── clean_external.py
+│   │   ├── clean_telecom.py
+│   │   └── enrich_silver.py
+│   ├── marts/                             # Построение 3 витрин слоя Gold
+│   │   ├── mart_cell_kpi_hourly.py
+│   │   ├── mart_tower_aggregates.py
+│   │   └── mart_dq_incidents.py
+│   ├── utils/                             # Конфиг (Pydantic), логирование, атомарный I/O и PostgreSQL
+│   │   ├── config.py
+│   │   ├── db.py
+│   │   ├── io.py
+│   │   └── logger.py
+│   └── run_pipeline.py                    # Единый CLI-оркестратор сквозного конвейера
+├── streamlit_app/                         # Многостраничный BI-дашборд на Streamlit + Plotly
+│   ├── Home.py                            # Главная страница дашборда
+│   ├── README.md                          # Инструкция по расчёту витрин и запуску Streamlit
+│   └── pages/
+│       ├── 1_KPI_Hourly.py                # Почасовые KPI вышек и внешний фон (MOEX / погода)
+│       ├── 2_Tower_Aggregates.py          # Агрегаты, доступность и корреляции по вышкам
+│       └── 3_DQ_Monitor.py                # Мониторинг 23 правил Quality Gate и аудит карантина
 ├── tests/
-│   └── test_pipeline.py                # Unit- и интеграционные тесты pytest (DQ, карантин, идемпотентность)
-├── Dockerfile.airflow                  # Кастомный образ Apache Airflow с зависимостями проекта
-├── docker-compose.yml                  # Развёртывание PostgreSQL 16 и Apache Airflow в Docker
-├── .env.example                        # Шаблон переменных окружения для подключения к БД
-└── requirements.txt                    # Зависимости Python
+│   └── test_pipeline.py                   # Unit- и интеграционные тесты pytest (DQ, карантин, идемпотентность)
+├── Dockerfile.airflow                     # Кастомный образ Apache Airflow с зависимостями проекта
+├── docker-compose.yml                     # Развёртывание PostgreSQL 16 и Apache Airflow в Docker
+├── .env.example                           # Шаблон переменных окружения для подключения к БД
+├── .gitignore                             # Исключения Git (.env, кэши, генерируемые Parquet)
+├── README.md                              # Основная документация проекта
+└── requirements.txt                       # Зависимости Python
 ```
 
 ---
