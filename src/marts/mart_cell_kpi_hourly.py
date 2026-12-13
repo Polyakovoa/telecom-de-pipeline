@@ -49,18 +49,20 @@ def add_news_features(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def add_rolling_correlations(df: pd.DataFrame) -> pd.DataFrame:
-    def corr(group: pd.DataFrame, col: str) -> pd.Series:
-        return group[col].rolling(ROLL_WINDOW, min_periods=ROLL_MIN_PERIODS).corr(group["latency"])
-
+    df = df.sort_values(["tower_id", "hour_ts"]).reset_index(drop=True)
     for name, col in [
         ("corr_users_latency_roll24h", "users_connected"),
         ("corr_news_latency_roll24h", "events_count"),
     ]:
-        s = df.groupby("tower_id", group_keys=False).apply(
-            lambda x: corr(x, col),
-            include_groups=False,
-        )
-        df[name] = s.astype("float32")
+        res = pd.Series(index=df.index, dtype="float32")
+        for _, grp in df.groupby("tower_id"):
+            res.loc[grp.index] = (
+                grp[col]
+                .rolling(ROLL_WINDOW, min_periods=ROLL_MIN_PERIODS)
+                .corr(grp["latency"])
+                .astype("float32")
+            )
+        df[name] = res
     return df
 
 

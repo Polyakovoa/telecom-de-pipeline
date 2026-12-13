@@ -61,7 +61,18 @@ def build_mart(df: pd.DataFrame) -> pd.DataFrame:
         )
         return pd.Series(res)
 
-    corrs = g.apply(_tower_corrs, include_groups=False).reset_index()
+    corr_rows = []
+    for tower_id, group in g:
+        row = {"tower_id": tower_id}
+        for name, (a, b) in CORR_PAIRS.items():
+            row[name] = group[a].corr(group[b])
+        trading = group[group["is_moex_trading_hour"] == 1]
+        row["corr_users_moex_close"] = (
+            trading["users_connected"].corr(trading["moex_close"]) if len(trading) > 1 else float("nan")
+        )
+        corr_rows.append(row)
+
+    corrs = pd.DataFrame(corr_rows)
 
     mart = agg.merge(corrs, on="tower_id").sort_values("tower_id").reset_index(drop=True)
 

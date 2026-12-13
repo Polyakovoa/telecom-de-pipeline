@@ -33,6 +33,11 @@
 * **Сугоняев Артур Максимович** — проектирование витрин (`Silver -> Gold`), SQL/аналитика, EDA и визуализация инсайтов.
 
 ---
+## 🎬 Презентация и видеодемонстрация проекта
+
+* **Видеовыступление (демо работы конвейера, Airflow, карантина и BI-дашборда):** [Смотреть видео в Облаке Mail.ru](https://cloud.mail.ru/public/biev/P2MWdPSGd)
+* **Слайды презентации:** [`Presentation Telecom & External Context Data Pipeline.pptx`](./Presentation%20Telecom%20%26%20External%20Context%20Data%20Pipeline.pptx)
+
 
 ## 🏗 Архитектура данных (Medallion)
 
@@ -218,6 +223,7 @@ telecom-de-pipeline/
 ├── docker-compose.yml                     # Развёртывание PostgreSQL 16 и Apache Airflow в Docker
 ├── .env.example                           # Шаблон переменных окружения для подключения к БД
 ├── .gitignore                             # Исключения Git (.env, кэши, генерируемые Parquet)
+├── Presentation Telecom & External Context Data Pipeline.pptx # Презентация проекта для защиты
 ├── README.md                              # Основная документация проекта
 └── requirements.txt                       # Зависимости Python
 ```
